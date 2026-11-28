@@ -24,6 +24,7 @@ Use --preflight-only to prove every live prerequisite without running a model se
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -976,6 +977,31 @@ class Collector:
     def run(self) -> Dict[str, Any]:
         if not self.preflight_facts:
             self.preflight()
+        cfg = self.config
+        lock_path = cfg.trace_dir / ".shadow-collector.lock"
+        lock_fd = None
+        locked = False
+        try:
+            try:
+                lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+                os.fchmod(lock_fd, 0o600)
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+            except OSError as exc:
+                raise PreflightError(
+                    "shadow collector run lock is held or unavailable; another collector may be running"
+                ) from exc
+            return self._run_locked()
+        finally:
+            if lock_fd is not None:
+                if locked:
+                    try:
+                        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+                os.close(lock_fd)
+
+    def _run_locked(self) -> Dict[str, Any]:
         cfg = self.config
         per_shape_target = cfg.target_informative // len(SHAPES)
         stats = {shape: {"attempts": 0, "valid": 0, "informative": 0,

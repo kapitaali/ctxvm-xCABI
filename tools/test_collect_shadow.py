@@ -2,6 +2,7 @@
 """No-model tests for tools/collect-shadow.py."""
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -899,6 +900,33 @@ class ExecutionTests(unittest.TestCase):
                               "frozen prompt for read-once-pressure", str(cfg.fixture_manifest.parent)):
                 self.assertNotIn(forbidden, aggregate)
             self.assertTrue((cfg.out / "aggregate.md").exists())
+            lock_path = cfg.trace_dir / ".shadow-collector.lock"
+            self.assertTrue(lock_path.is_file())
+            self.assertEqual(stat.S_IMODE(lock_path.stat().st_mode), 0o600)
+            lock_fd = os.open(lock_path, os.O_RDWR)
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                os.close(lock_fd)
+
+    def test_external_run_lock_blocks_before_any_session(self):
+        with tempfile.TemporaryDirectory(prefix="collect-shadow-lock-") as td:
+            cfg = make_config(Path(td), target_informative=3, max_attempts=3,
+                              max_attempts_per_shape=1)
+            lock_path = cfg.trace_dir / ".shadow-collector.lock"
+            lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            session = mock.Mock(side_effect=AssertionError("session runner must not be called"))
+            try:
+                collector = make_collector(cfg, sync_runner=sync_ok, session_runner=session,
+                                           gate_runner=green_gates, join_runner=green_join)
+                with self.assertRaises(collect.PreflightError):
+                    collector.run()
+                session.assert_not_called()
+            finally:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                os.close(lock_fd)
 
     def test_subprocesses_receive_sanitized_bound_environment(self):
         with tempfile.TemporaryDirectory(prefix="collect-shadow-env-") as td, \
