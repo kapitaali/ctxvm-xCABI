@@ -185,10 +185,11 @@ Files are written as `<session-id>.jsonl`. Hermes session ids begin with
 
 Date: 2026-11-28
 Plugin version: 0.13.37 (live, harness 0.23.4)
-Status: ROOT CAUSE LOCATED IN CODE AND CONFIRMED BY LIVE FAILURES; the exact offending page is not yet
-identified. No fix applied.
+Status: ROOT CAUSE CONFIRMED (process-global shadow observer under concurrent sessions, amplified by the
+fail-closed whole-record discard). No fix applied.
 Evidence base: authorized shadow batch `shadow-batch-20261128-ratified-v1` (18 attempts,
-16:45:47–17:03:46 UTC).
+16:45:47–17:03:46 UTC), which overlapped `shadow-batch-20261128-1840` for 836.003 s
+(`reports/RR-SHADOW-BATCH-CONCURRENCY-REVIEW-20261128.md` §2).
 
 ## Symptom
 
@@ -210,7 +211,26 @@ Per-attempt sidecar counters record 15 shadow write failures; `_swallowed.log` h
 
 ## Root cause
 
-`live/__init__.py:1247` `_write_shadow_record` builds each page entry through `_hashed_pages`:
+Two defects compound. The first is a concurrency bug; the second turns it into lost records.
+
+**1. The shadow-plan observer is a single process-global slot.** `live/context_engine.py:290` defines
+`OBSERVER = {"cb": None, "plan": None}`; `set_observer` overwrites it (`:911-913`) and
+`_emit_shadow_plan` calls `OBSERVER["plan"](payload)` (`:503`). The engine object is built once per
+process, so every session in a gateway shares the slot, and the **last** session to register owns the
+callback for all sessions. `live/__init__.py:1707-1730` binds that callback to the registering session:
+`_record_plan` closes over `_sid` and calls `_write_shadow_record(_target, payload, _vm.tracer_for(_target))`.
+
+Under two live sessions, session A's plan is therefore delivered to session B's writer. B's tracer
+cannot resolve A's page ids, and the writer discards the record. Demonstration on this tree:
+
+```text
+e1.set_observer(..., plan_A); e2.set_observer(..., plan_B)
+e1._emit_shadow_plan(messages, {"budget": 24000, ...})
+-> plan_A: 0 calls, plan_B: 1 call
+```
+
+**2. The record is discarded whole.** `live/__init__.py:1247` `_write_shadow_record` builds each page
+entry through `_hashed_pages`:
 
 ```python
 refs = tracer.refs_for_identity_tokens([entry["ids"]], content_hash=content_hash)
@@ -225,26 +245,37 @@ collector gates (`tools/collect-shadow.py:746-760`), so the attempt is excluded.
 
 `refs_for_identity_tokens` (`src/plugin.py:376`) returns `len != 1` in two cases:
 
-- **empty** — the unit's `content_hash` (the engine's hash of the request-time tool-result text,
-  `live/context_engine.py:830`) is not a declared `ref|contentHash` pair for any ref, so `exact` is
-  empty, `candidates` is empty and `matches` is empty;
+- **empty** — the unit's `content_hash` (`live/context_engine.py:830`) is not a declared
+  `ref|contentHash` pair for the tracer in hand, so `exact`, `candidates` and `matches` are all empty.
+  This is the shape a foreign session's payload produces;
 - **more than one** — two refs declare the same content hash and both match the identity stems.
+
+The live timing matches defect 1 exactly:
+
+| interval | window (UTC) | `shadow_record` failures |
+|---|---|---:|
+| ratified run alone (attempts 1–3, part of 4) | 16:45:47 – 16:49:50 | 0 |
+| both collectors live | 16:49:50 – 17:03:46 | 25 |
+
+The first failure is at 16:50:16, 26 s after `shadow-batch-20261128-1840` started. No failure precedes
+the overlap, and none follows it, because the two runs end together.
 
 ## What is proven, and what is not
 
-Proven: the raising branch is exactly the logged error and it discards whole records; 25 live
-occurrences in the batch window; 11 of the authorized 18 attempts were excluded, consuming 61% of the
-attempt budget; the batch ended at 2 informative of 12 (both `read-once-pressure`), `status:
-UNDERPOWERED`; `dependency-chain` lost 5 of its 6 attempts to this defect and could not reach its
-target. Whether an excluded attempt would have been informative is not knowable from the receipts.
+Proven: the observer slot is process-global and a second registrar receives the first session's plans
+(runnable on this tree, see Repro); the raising branch discards whole records and mismatches the
+sidecar counters; 25 failures fall inside the 836.003 s overlap and none outside it; 11 of the 18
+authorized attempts were excluded, consuming 61% of the attempt budget; the batch ended at 2
+informative of 12 (both `read-once-pressure`), `status: UNDERPOWERED`; `dependency-chain` lost 5 of its
+6 attempts and could not reach its target. Whether an excluded attempt would have been informative is
+not knowable from the receipts.
 
-Not proven: which page entry raised. The record is not written by design and the payload is not
-logged. An offline replay of the stored session messages (attempts 5 and 6:
-`_classify` → `_update_page_state` → `_credit_demand` → `_hard_keep` → `_plan` → the same resolver)
-resolves every selected page to exactly one ref. The replay reproduces neither the system prompt nor
-the harness-side request formatting, so the live text that produced the hash is not reconstructible
-from `state.db`. The leading hypothesis — the request-time tool-result text and the tracer's declared
-content are not the same string — stays a hypothesis.
+Not proven: the per-failure attribution — which of the 25 failures belongs to which foreign session.
+The payload is not logged and the record is not written by design. A single-session replay of attempts
+5 and 6 (`_classify` → `_update_page_state` → `_credit_demand` → `_hard_keep` → `_plan` → the same
+resolver) resolves every selected page correctly, which is consistent with the defect needing a second
+live session. An identity-text mismatch between the request and the tracer declaration is no longer the
+leading explanation; it remains an untested alternative.
 
 ## Repro
 
@@ -260,13 +291,39 @@ for p in sorted(glob.glob(b + '/*/receipt.json')):
 PY
 ```
 
+The cross-session delivery, isolated from the harness:
+
+```bash
+cd ~/Documents/ctxvm/packages/hermes/live && python3 - <<'PY'
+import context_engine as ce
+hits = {"A": 0, "B": 0}
+a = ce.CtxvmFaultPinEngine(v_budget=24000)
+b = ce.CtxvmFaultPinEngine(v_budget=24000)
+a.set_observer(lambda p: None, lambda p: hits.__setitem__("A", hits["A"] + 1))
+b.set_observer(lambda p: None, lambda p: hits.__setitem__("B", hits["B"] + 1))
+a._emit_shadow_plan([{"role": "system", "content": "s"},
+                     {"role": "user", "content": "u"}], {"budget": 24000}, applied=False)
+print(hits)                      # {'A': 0, 'B': 1}
+assert hits == {"A": 0, "B": 1}  # B's registrar received A's plan
+PY
+```
+
 ## Fix directions (ruling required)
 
-1. Make one unplaceable page non-fatal for the record: skip it, keep the rest, carry a counted
-   content-free marker so the exclusion stays visible. Needs a schema/freeze decision.
-2. Keep the record fail-closed but log a content-free diagnostic (page kind, hash prefix, ref count) at
-   the raise site, so the next batch can identify the page without guessing.
-3. Close the identity gap: make the engine's unit hash and the tracer's declared hash come from the
-   same string by construction, so the resolver cannot miss.
+1. **Primary — bind the observer per session.** Replace the single `OBSERVER` slot with a registry
+   keyed by the session in flight, so session A's plan can only reach session A's writer.
+   Feasibility: the engine has no session discriminator today. `profile_policy.policy()` resolves only
+   the profile home, and two concurrent sessions in one profile are indistinguishable inside
+   `select_context`. The host does hold the id at the call site
+   (`hermes-agent/agent/conversation_loop.py:1340-1348`: `agent.session_id`, used only for a log label)
+   but does not forward it. A one-line host change — pass `session_id=` into `select_context` — makes
+   the registry possible. Until then this fix cannot be completed in this package alone.
+2. **Operational guard — single-run lock.** The collector must refuse to start while another collector
+   holds the profile (`RR-SHADOW-BATCH-CONCURRENCY-REVIEW-20261128` §1.5). This is the only guard that
+   works with today's engine, and it prevents recurrence of this defect without a host change.
+3. Keep the record fail-closed but log a content-free diagnostic (session-match verdict, page kind,
+   hash prefix, ref count) at the raise site, so a future failure names its cause.
+4. Optional, needs a schema/freeze decision: skip one unplaceable page and keep the rest of the record,
+   carrying a counted content-free marker.
 
 Do not weaken `_validate_shadow_record` or the collector gates to make a batch pass.
