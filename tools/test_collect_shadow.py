@@ -850,7 +850,17 @@ class ExecutionTests(unittest.TestCase):
                 "dependency-chain": [{"label": "identifier_scan"}],
             }
             session = FakeSessionRunner(cfg, plans, gate_runner=green_gates, join_runner=green_join)
-            collector = make_collector(cfg, sync_runner=sync_ok, session_runner=session,
+            preflight_lock_observations = []
+            def sync_runner(cmd, **kw):
+                lock_fd = os.open(cfg.shadow, os.O_RDONLY)
+                try:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    preflight_lock_observations.append(True)
+                finally:
+                    os.close(lock_fd)
+                return sync_ok(cmd, **kw)
+            collector = make_collector(cfg, sync_runner=sync_runner, session_runner=session,
                                            gate_runner=green_gates, join_runner=session.join_runner)
             config_before = (cfg.profile_home / "config.yaml").read_bytes()
             result = collector.run()
@@ -900,33 +910,45 @@ class ExecutionTests(unittest.TestCase):
                               "frozen prompt for read-once-pressure", str(cfg.fixture_manifest.parent)):
                 self.assertNotIn(forbidden, aggregate)
             self.assertTrue((cfg.out / "aggregate.md").exists())
-            lock_path = cfg.trace_dir / ".shadow-collector.lock"
-            self.assertTrue(lock_path.is_file())
-            self.assertEqual(stat.S_IMODE(lock_path.stat().st_mode), 0o600)
-            lock_fd = os.open(lock_path, os.O_RDWR)
+            self.assertTrue(preflight_lock_observations)
+            self.assertFalse((cfg.trace_dir / ".shadow-collector.lock").exists())
+            self.assertEqual(stat.S_IMODE(cfg.shadow.stat().st_mode), 0o600)
+            lock_fd = os.open(cfg.shadow, os.O_RDONLY)
             try:
                 fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             finally:
                 fcntl.flock(lock_fd, fcntl.LOCK_UN)
                 os.close(lock_fd)
 
-    def test_external_run_lock_blocks_before_any_session(self):
+    def test_external_run_lock_blocks_before_preflight_or_session(self):
         with tempfile.TemporaryDirectory(prefix="collect-shadow-lock-") as td:
             cfg = make_config(Path(td), target_informative=3, max_attempts=3,
                               max_attempts_per_shape=1)
-            lock_path = cfg.trace_dir / ".shadow-collector.lock"
-            lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+            lock_fd = os.open(cfg.shadow, os.O_RDONLY)
             fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             session = mock.Mock(side_effect=AssertionError("session runner must not be called"))
+            sync = mock.Mock(side_effect=AssertionError("preflight must not run"))
             try:
-                collector = make_collector(cfg, sync_runner=sync_ok, session_runner=session,
+                collector = make_collector(cfg, sync_runner=sync, session_runner=session,
                                            gate_runner=green_gates, join_runner=green_join)
                 with self.assertRaises(collect.PreflightError):
                     collector.run()
+                sync.assert_not_called()
                 session.assert_not_called()
             finally:
                 fcntl.flock(lock_fd, fcntl.LOCK_UN)
                 os.close(lock_fd)
+
+    def test_direct_locked_entrypoint_fails_closed(self):
+        with tempfile.TemporaryDirectory(prefix="collect-shadow-unlocked-") as td:
+            cfg = make_config(Path(td), target_informative=3, max_attempts=3,
+                              max_attempts_per_shape=1)
+            session = mock.Mock(side_effect=AssertionError("session runner must not be called"))
+            collector = make_collector(cfg, sync_runner=sync_ok, session_runner=session,
+                                       gate_runner=green_gates, join_runner=green_join)
+            with self.assertRaises(collect.PreflightError):
+                collector._run_locked()
+            session.assert_not_called()
 
     def test_subprocesses_receive_sanitized_bound_environment(self):
         with tempfile.TemporaryDirectory(prefix="collect-shadow-env-") as td, \

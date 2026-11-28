@@ -5,7 +5,8 @@ The collector is instrumentation. It never changes profile/gateway/model configu
 never applies candidate pins, and never treats descriptive reuse as causal importance.
 
 Live execution is conditional on owner authorization and review acceptance. All tests for
-this module use fake runners and make no model calls.
+this module use fake runners and make no model calls. Live runs hold an exclusive advisory
+lock on the shadow record file from before preflight through aggregate write.
 
 Fixture manifest shape (research-owned, SHA-256 pinned)::
 
@@ -491,6 +492,7 @@ class Collector:
         self.subprocess_env: Optional[Dict[str, str]] = None
         self.profile_home: Optional[Path] = None
         self.baseline_session_ids: set[str] = set()
+        self._run_lock_fd: Optional[int] = None
 
     def _default_runner(self, cmd: Sequence[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         if kwargs.get("env") is None:
@@ -975,24 +977,24 @@ class Collector:
                 "session_keys": sorted(entry["summary"]["session_key"] for entry in entries)}
 
     def run(self) -> Dict[str, Any]:
-        if not self.preflight_facts:
-            self.preflight()
         cfg = self.config
-        lock_path = cfg.trace_dir / ".shadow-collector.lock"
         lock_fd = None
         locked = False
         try:
             try:
-                lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
-                os.fchmod(lock_fd, 0o600)
+                lock_fd = os.open(cfg.shadow, os.O_RDONLY)
                 fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 locked = True
+                self._run_lock_fd = lock_fd
             except OSError as exc:
                 raise PreflightError(
                     "shadow collector run lock is held or unavailable; another collector may be running"
                 ) from exc
+            if not self.preflight_facts:
+                self.preflight()
             return self._run_locked()
         finally:
+            self._run_lock_fd = None
             if lock_fd is not None:
                 if locked:
                     try:
@@ -1002,6 +1004,8 @@ class Collector:
                 os.close(lock_fd)
 
     def _run_locked(self) -> Dict[str, Any]:
+        if self._run_lock_fd is None:
+            raise PreflightError("unlocked shadow collector entrypoint is not permitted")
         cfg = self.config
         per_shape_target = cfg.target_informative // len(SHAPES)
         stats = {shape: {"attempts": 0, "valid": 0, "informative": 0,
