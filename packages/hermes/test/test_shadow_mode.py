@@ -520,6 +520,28 @@ class ShadowObserverRoutingTests(unittest.TestCase):
         self.assertEqual(diag["reason"], "ambiguous_ref")
         self.assertEqual(diag["exact"], 2)
 
+    def test_explicit_session_parameter_routes_without_a_binding(self):
+        a, b = [], []
+        self.engine.set_observer("sid-a", lambda p: None, a.append)
+        self.engine.set_observer("sid-b", lambda p: None, b.append)
+        with mock.patch.object(ce, "_POLICY_MOD",
+                               types.SimpleNamespace(policy=lambda: dict(self.pol))):
+            self.engine.select_context(list(_tx()), session_id="sid-a")
+            self.engine.select_context(list(_tx()), session_id="sid-b")
+        self.assertEqual((len(a), len(b)), (1, 1))
+
+    def test_explicit_none_clears_a_binding_and_delivers_nothing_named(self):
+        a = []
+        self.engine.set_observer("sid-a", lambda p: None, a.append)
+        with mock.patch.object(ce, "_POLICY_MOD",
+                               types.SimpleNamespace(policy=lambda: dict(self.pol))):
+            token = ce.bind_session("sid-a")
+            try:
+                self.engine.select_context(list(_tx()), session_id=None)
+            finally:
+                ce.reset_session(token)
+        self.assertEqual(a, [])
+
     def test_mismatch_diagnostic_hashes_ids_and_writes_no_raw_id(self):
         traces = Path(tempfile.mkdtemp(prefix="ctxvm-route-traces-"))
         with mock.patch.dict(os.environ, {"CTXVM_TRACE_DIR": str(traces)}):

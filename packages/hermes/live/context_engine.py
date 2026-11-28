@@ -295,6 +295,9 @@ ENTERED = {"n": 0}
 # that id task-locally at the turn boundary (`pre_llm_call`, `pre_api_request`), which runs in the same
 # context as the host's `select_context` call when plugin hook timeouts are off — the shipped default.
 # A bound session with no registered observer is a NO-DELIVERY, never a fallback to another session.
+# Sentinel: "the caller said nothing about the session", distinct from an explicit None, which means
+# "no session" and must fail closed rather than inherit a previous binding in the same task.
+_UNSET: Any = object()
 _OBSERVERS: Dict[str, Dict[str, Any]] = {}
 # Unnamed slot: only for engines driven without a session (the plugin's own tests, a single-shot CLI).
 # It is never used while a session id is bound.
@@ -323,9 +326,12 @@ def current_session() -> Optional[str]:
     return _SESSION_ID.get()
 
 
-def _observer_for(kind: str, session_id: Optional[str] = None) -> Optional[Callable[..., Any]]:
+def _observer_for(kind: str, session_id: Any = _UNSET) -> Optional[Callable[..., Any]]:
     """Resolve one observer channel for a session. Unknown session → None (no delivery)."""
-    sid = _SESSION_ID.get() if session_id is None else (str(session_id) if session_id else None)
+    if session_id is _UNSET:
+        sid = _SESSION_ID.get()
+    else:
+        sid = str(session_id) if session_id else None
     if sid is None:
         return _LEGACY_OBSERVER.get(kind)
     entry = _OBSERVERS.get(sid)
@@ -333,9 +339,9 @@ def _observer_for(kind: str, session_id: Optional[str] = None) -> Optional[Calla
 
 
 def _deliver(callback: Callable[..., Any], payload: Dict[str, Any],
-             session_id: Optional[str] = None) -> None:
+             session_id: Any = _UNSET) -> None:
     """Call an observer with the session it was emitted for; one-arg callbacks keep working."""
-    sid = _SESSION_ID.get() if session_id is None else session_id
+    sid = _SESSION_ID.get() if session_id is _UNSET else session_id
     try:
         params = inspect.signature(callback).parameters
         accepts_session = ("session_id" in params
@@ -515,7 +521,7 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
     # ---- the selection seam (§3.3) ---------------------------------------------
 
     def _emit_shadow_plan(self, messages: List[Dict[str, Any]], pol: Dict[str, Any],
-                          applied: bool, session_id: Optional[str] = None) -> None:
+                          applied: bool, session_id: Any = _UNSET) -> None:
         """Counterfactual keep-law plan for a CONTROL session. Uses a fresh
         short-lived engine: no live page/pin mutation, no request change. The
         observer receives a shadow payload; the live return stays None."""
@@ -572,9 +578,17 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
         conversation_messages: Optional[List[Dict[str, Any]]] = None,
         incoming_message: Optional[Dict[str, Any]] = None,
         budget_tokens: int = 0,
+        session_id: Any = _UNSET,
     ) -> Optional[List[Dict[str, Any]]]:
         """Per-request resident-set replacement (§3.3 item 2). Returns None to
-        leave the request byte-identical; the returned list is request-only."""
+        leave the request byte-identical; the returned list is request-only.
+
+        `session_id`: the host integration point for per-session observer routing. The shipped host
+        calls this hook without it, so the plugin binds the session task-locally first. A host that
+        passes it (or passes `None` to clear) takes precedence for this call. The default `_UNSET`
+        leaves the task binding untouched."""
+        if session_id is not _UNSET:
+            _SESSION_ID.set(str(session_id) if session_id else None)
         # Entry counter: "called but selected nothing" must be distinguishable from "never called"
         try:
             self._meter["entered"] += 1
