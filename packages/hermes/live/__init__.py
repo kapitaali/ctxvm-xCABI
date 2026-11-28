@@ -42,6 +42,7 @@ never mutates messages, never evicts, never throws on semantic conditions).
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -95,7 +96,7 @@ from uc3_planner import UC3Planner
 
 # Bumped whenever the adapter's wire behaviour changes. Written into every
 # .meta.json so a stale in-process copy is identifiable from its output alone.
-PLUGIN_VERSION = "0.13.37"
+PLUGIN_VERSION = "0.13.38"
 
 # --- KIT-1 sidecar + witness canonicalization (09-plugin-parity.md §3, §5) ----
 # Both flush paths build .meta.json through _canon_meta so the harnesses emit
@@ -1244,7 +1245,24 @@ def _live_policy_module() -> Any:
     return _LIVE_POLICY_MOD
 
 
-def _write_shadow_record(session_id: str, payload: Dict[str, Any], tracer: Any) -> None:
+def _log_session_mismatch(where: str, target: str, origin: Any) -> None:
+    """Content-free diagnostic: an observer payload reached the wrong session's writer.
+
+    The defect this guards is routing, not fixtures: with one engine serving many sessions, a plan
+    from session A reached session B's tracer and the record was discarded. Both ids are hashed; no
+    ref, id, body, argument or path is written.
+    """
+    try:
+        _swallow(where, RuntimeError(
+            "shadow_session_mismatch match=false "
+            f"target={hashlib.sha256(str(target).encode('utf-8')).hexdigest()[:8]} "
+            f"origin={hashlib.sha256(str(origin).encode('utf-8')).hexdigest()[:8]}"))
+    except Exception:  # noqa: BLE001 - observation must never break a turn
+        pass
+
+
+def _write_shadow_record(session_id: str, payload: Dict[str, Any], tracer: Any,
+                         session_match: Optional[bool] = None) -> None:
     """Append one content-free shadow record under the OPT-IN profile's home.
     Page ids are hashed; no bodies, prompts, answers, arguments or raw refs.
     Retention = profile lifetime. Fail-open for the request, visible counter."""
@@ -1263,16 +1281,30 @@ def _write_shadow_record(session_id: str, payload: Dict[str, Any], tracer: Any) 
             pages = []
             for entry in (entries or []):
                 if not isinstance(entry, dict) or not isinstance(entry.get("ids"), list):
-                    raise ValueError("page entry needs an identity-token list")
+                    raise ValueError("shadow_page_invalid reason=no_token_list")
                 content_hash = entry.get("contentHash")
                 if not isinstance(content_hash, str) or not content_hash.startswith("sha256:"):
-                    raise ValueError("page entry needs an exact contentHash")
-                refs = tracer.refs_for_identity_tokens([entry["ids"]], content_hash=content_hash)
+                    raise ValueError("shadow_page_invalid reason=no_content_hash")
+                resolver: Any = getattr(tracer, "resolve_identity_tokens", None)
+                if callable(resolver):
+                    resolved: Any = resolver([entry["ids"]], content_hash=content_hash)
+                    refs, diag = resolved[0], resolved[1]
+                else:  # an engine/tracer copy older than the diagnostic: keep the old answer
+                    refs = tracer.refs_for_identity_tokens([entry["ids"]], content_hash=content_hash)
+                    diag = {"reason": "unverified", "exact": -1, "matches": -1}
                 if len(refs) != 1:
-                    raise ValueError("page entry does not resolve to exactly one logical ref")
+                    # Content-free diagnostic: no refs, ids, bodies, arguments or paths. The verdict
+                    # says whether the payload reached its own session; a mismatch means the record
+                    # was routed wrong, not that the fixture drifted.
+                    raise ValueError(
+                        "shadow_page_unresolved "
+                        f"reason={diag.get('reason')} kind={entry.get('kind') or 'unknown'} "
+                        f"hash={content_hash[:15]} candidates={diag.get('exact')} "
+                        f"matches={diag.get('matches')} "
+                        f"session_match={'unknown' if session_match is None else str(bool(session_match)).lower()}")
                 page = tracer._declared.get(refs[0])
                 if not isinstance(page, dict):
-                    raise ValueError("page entry ref is not declared")
+                    raise ValueError("shadow_page_unresolved reason=ref_not_declared")
                 page_id = "sha256:" + hashlib.sha256(
                     (refs[0] + "|" + content_hash).encode("utf-8")).hexdigest()
                 pages.append({"page_id": page_id,
@@ -1642,13 +1674,24 @@ def register(ctx) -> None:
             if engine is not None and hasattr(engine, "set_observer"):
                 _sid = kwargs.get("session_id", "") or ""
                 _vm = vm
+                # Per-session routing: bind THIS task to the session it serves before the host
+                # assembles the request. select_context emits on the same context, so the engine
+                # delivers each plan to this session's observer only (BUG_REPORT, 2026-11-28).
+                if _sid and hasattr(engine, "bind_session"):
+                    try:
+                        engine.bind_session(_sid)
+                    except Exception as _exc:  # noqa: BLE001 - observability never breaks a turn
+                        _swallow("bind_session", _exc)
 
-                def _record_selection(payload, _sid=_sid, _vm=_vm):
+                def _record_selection(payload, session_id=None, _sid=_sid, _vm=_vm):
                     # `_target` FIRST. 0.13.18/0.13.19 used it fifteen lines before assigning it,
                     # which raised UnboundLocalError on every call and was swallowed below — the same
                     # bug class as 0.13.7's unimported Path: an except that hides its own cause.
                     _target = _sid
                     try:
+                        if session_id is not None and _target and session_id != _target:
+                            _log_session_mismatch("record_selection", _target, session_id)
+                            return
                         _tr = _vm.tracer_for(_target)
                         _tr.note_evicted(int(payload.get("evictedTokens") or 0))
                         _before = payload.get("beforeTokens")
@@ -1705,16 +1748,20 @@ def register(ctx) -> None:
                     except Exception as _exc:  # noqa: BLE001 - observability must never break a turn
                         _swallow("record_selection", _exc)
 
-                def _record_plan(payload, _sid=_sid, _vm=_vm):
+                def _record_plan(payload, session_id=None, _sid=_sid, _vm=_vm):
                     # H9: the plan channel fires on EVERY selection (including fits/floor_bust),
                     # so a capture can name the reason instead of inferring it from resident and
                     # headroom. Per session, like every other arm field: a process-global slot
                     # would report whichever session planned last.
                     _target = _sid
                     try:
+                        if session_id is not None and _target and session_id != _target:
+                            _log_session_mismatch("record_plan", _target, session_id)
+                            return
                         if (payload or {}).get("shadowSelection"):
                             _write_shadow_record(_target, dict(payload or {}),
-                                                 _vm.tracer_for(_target))
+                                                 _vm.tracer_for(_target),
+                                                 session_match=True)
                             _st = _state()
                             _counts = _st.setdefault("shadow_selections_by_session", {})
                             _counts[_target] = int(_counts.get(_target, 0)) + 1
@@ -1733,7 +1780,12 @@ def register(ctx) -> None:
                         _swallow("record_plan", _exc)
 
                 try:
-                    engine.set_observer(_record_selection, _record_plan)
+                    if _sid:
+                        engine.set_observer(_sid, _record_selection, _record_plan)
+                    else:
+                        # No session in the payload: unnamed single-session use only. The engine
+                        # never serves this slot while a session is bound.
+                        engine.set_observer(_record_selection, _record_plan)
                 except TypeError:  # an engine copy without the plan channel still gets the observer
                     engine.set_observer(_record_selection)
         elif TRACE_FEATURE in features:
@@ -2278,20 +2330,35 @@ def register(ctx) -> None:
         vm = _ensure_plugin()
         if vm is not None:
             vm.on_pre_api_request(kwargs)
+            _sid = kwargs.get("session_id", "") or ""
+            engine = _state().get("engine_obj")
+            # Same task-local binding as pre_llm_call. pre_api_request is the control arm's
+            # per-request emission seam; the engine must route the plan to THIS session only.
+            if engine is not None and _sid and hasattr(engine, "bind_session"):
+                try:
+                    engine.bind_session(_sid)
+                except Exception as _exc:  # noqa: BLE001 - fail-open
+                    _swallow("bind_session", _exc)
             # Control profiles never call select_context (the host uses the
             # compressor engine). pre_api_request is the proven per-request
             # seam: run the PURE shadow clone planner without changing the
             # request or any live page/pin state.
-            engine = _state().get("engine_obj")
-            pol = (_state().get("policy_by_session") or {}).get(
-                kwargs.get("session_id", "") or "")
+            pol = (_state().get("policy_by_session") or {}).get(_sid)
             if (engine is not None and pol and pol.get("shadowSelection")
                     and pol.get("engine") != "ctxvm"
                     and hasattr(engine, "_emit_shadow_plan")):
                 request_messages = kwargs.get("request_messages")
                 if isinstance(request_messages, list) and request_messages:
                     try:
-                        engine._emit_shadow_plan(request_messages, pol, applied=False)
+                        _emit = engine._emit_shadow_plan
+                        try:
+                            _takes_session = "session_id" in inspect.signature(_emit).parameters
+                        except (TypeError, ValueError):
+                            _takes_session = False
+                        if _takes_session:
+                            _emit(request_messages, pol, applied=False, session_id=_sid or None)
+                        else:  # an engine copy older than per-session routing
+                            _emit(request_messages, pol, applied=False)
                     except Exception as _exc:  # noqa: BLE001 - fail-open
                         _swallow("shadow_pre_api_request", _exc)
             _maybe_write_through(vm, stats)

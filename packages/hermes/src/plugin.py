@@ -25,7 +25,7 @@ import json
 import math
 import os
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Set, Union
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 Json = Union[None, bool, int, float, str, List["Json"], Dict[str, "Json"]]
 
@@ -373,18 +373,28 @@ class Tracer:
         if ref in self._declared:
             self._pending_recall.add(ref)
 
-    def refs_for_identity_tokens(self, dropped: Any,
-                                 content_hash: Optional[str] = None) -> List[str]:
-        """Map engine identity-token sets back to declared logical refs.
+    def resolve_identity_tokens(self, dropped: Any, content_hash: Optional[str] = None
+                                ) -> Tuple[List[str], Dict[str, Any]]:
+        """Map engine identity-token sets back to declared logical refs, with a content-free diag.
 
         With ``content_hash``, restrict candidates to exact historical
         ``ref|contentHash`` declarations. This disambiguates shared identity
         tokens and also resolves pages whose engine token set is empty. Without
         it, preserve the original first-match behaviour used by trace mirrors.
+
+        The second return value carries only counts and a reason code — never a
+        ref, an id, a body, an argument or a path — so a fail-closed log line can
+        be shared without leaking session content.
         """
         out: List[str] = []
+        exact_seen = 0
+        matched_seen = 0
+        empty_identity = 0
+        searched = 0
+        ambiguous = 0
         if not isinstance(dropped, list):
-            return out
+            return out, {"reason": "no_token_list", "exact": 0, "matches": 0}
+
         def _stem(tok: str) -> str:
             # `_value_tokens` and `identity_tokens` disagree on punctuation and extensions
             # ("part-01" vs "part-01.txt"), so the join compares stems, not raw strings.
@@ -394,12 +404,17 @@ class Tracer:
         for toks in dropped:
             if not isinstance(toks, list):
                 continue
+            searched += 1
             want = {_stem(t) for t in toks if isinstance(t, str) and len(str(t)) >= 3}
+            if not want:
+                empty_identity += 1
             if content_hash is not None:
                 exact = [ref for ref in self._declared
                          if f"{ref}|{content_hash}" in self._all_declared]
+                exact_seen = max(exact_seen, len(exact))
                 if len(exact) == 1:
                     out.append(exact[0])
+                    matched_seen += 1
                     continue
                 candidates = exact
             else:
@@ -407,12 +422,40 @@ class Tracer:
             matches = [ref for ref in candidates
                        if not want or want & {_stem(t) for t in
                                                (self._declared[ref].get("identities") or [])}]
+            matched_seen = max(matched_seen, len(matches))
+            if len(matches) > 1:
+                ambiguous = 1
             if content_hash is None:
                 if matches:
                     out.append(matches[0])
             else:
                 out.extend(matches)
-        return out
+        if ambiguous:
+            reason = "ambiguous_ref"
+        elif out:
+            reason = "ok"
+        elif not searched:
+            reason = "no_token_list"
+        elif exact_seen > 1:
+            reason = "ambiguous_ref"
+        elif exact_seen == 0 and matched_seen == 0 and empty_identity == searched:
+            reason = "empty_identity"
+        elif exact_seen == 0:
+            reason = "no_ref"
+        else:
+            reason = "identity_mismatch"
+        return out, {"reason": reason, "exact": exact_seen, "matches": matched_seen}
+
+    def refs_for_identity_tokens(self, dropped: Any,
+                                 content_hash: Optional[str] = None) -> List[str]:
+        """Map engine identity-token sets back to declared logical refs.
+
+        With ``content_hash``, restrict candidates to exact historical
+        ``ref|contentHash`` declarations. This disambiguates shared identity
+        tokens and also resolves pages whose engine token set is empty. Without
+        it, preserve the original first-match behaviour used by trace mirrors.
+        """
+        return self.resolve_identity_tokens(dropped, content_hash=content_hash)[0]
 
     def note_evicted(self, tokens: int) -> None:
         """Record tokens the engine dropped for this session, attributed to the next turn (W8C)."""

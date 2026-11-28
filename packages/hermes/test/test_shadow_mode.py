@@ -417,5 +417,118 @@ class ShadowLiveIntegrationTests(unittest.TestCase):
         self.assertEqual(cov["shadowWriteFailures"], 0)
 
 
+class ShadowObserverRoutingTests(unittest.TestCase):
+    """Per-session observer routing (2026-11-28): one engine serves every session.
+
+    Red on 0.13.37: the process-global slot delivered the LAST registrar's callback to every
+    session's plan, which is how 25 shadow records reached the wrong tracer during the 836 s
+    two-collector overlap.
+    """
+
+    POL = {"engine": "compressor", "budget": 30000, "budgetSource": "settings",
+           "profile": "w8-shadow", "arm": "control",
+           "selectionMode": "fresh", "selectionModeSource": "default",
+           "stubDropped": "off", "stubDroppedSource": "default",
+           "shadowSelection": True, "shadowSelectionSource": "settings"}
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp(prefix="ctxvm-route-home-"))
+        self.pol = dict(self.POL, home=str(self.home))
+        self.engine = ce.build_engine(v_budget=30000)
+
+    def _plan(self, session_id):
+        with mock.patch.object(ce, "_POLICY_MOD",
+                               types.SimpleNamespace(policy=lambda: dict(self.pol))):
+            token = ce.bind_session(session_id)
+            try:
+                self.engine.select_context(list(_tx()))
+            finally:
+                ce.reset_session(token)
+
+    def test_interleaved_sessions_reach_only_their_own_plan_callback(self):
+        a, b = [], []
+        self.engine.set_observer("sid-a", lambda p: None, a.append)
+        self.engine.set_observer("sid-b", lambda p: None, b.append)
+        self._plan("sid-a")
+        self._plan("sid-b")
+        self.assertEqual(len(a), 1)
+        self.assertEqual(len(b), 1)
+        self.assertTrue(a[0]["shadow"])
+        self.assertTrue(b[0]["shadow"])
+
+    def test_observer_receives_the_session_it_was_emitted_for(self):
+        seen = []
+        self.engine.set_observer("sid-a", lambda p: None,
+                                 lambda p, session_id=None: seen.append(session_id))
+        self._plan("sid-a")
+        self.assertEqual(seen, ["sid-a"])
+
+    def test_unbound_emission_never_reaches_a_named_session(self):
+        a = []
+        self.engine.set_observer("sid-a", lambda p: None, a.append)
+        self._plan(None)
+        self.assertEqual(a, [])
+
+    def test_unknown_session_gets_no_delivery(self):
+        a = []
+        self.engine.set_observer("sid-a", lambda p: None, a.append)
+        self._plan("sid-other")
+        self.assertEqual(a, [])
+
+    def test_context_copies_route_independently(self):
+        import contextvars
+        a, b = [], []
+        self.engine.set_observer("sid-a", lambda p: None, a.append)
+        self.engine.set_observer("sid-b", lambda p: None, b.append)
+        pol = dict(self.pol)
+
+        def run(sid):
+            with mock.patch.object(ce, "_POLICY_MOD",
+                                   types.SimpleNamespace(policy=lambda: dict(pol))):
+                ce.bind_session(sid)
+                self.engine.select_context(list(_tx()))
+
+        contextvars.copy_context().run(run, "sid-a")
+        contextvars.copy_context().run(run, "sid-b")
+        self.assertEqual((len(a), len(b)), (1, 1))
+
+    def test_legacy_single_session_slot_still_serves_an_unbound_engine(self):
+        plans = []
+        self.engine.set_observer(lambda p: None, plans.append)
+        self._plan(None)
+        self.assertEqual(len(plans), 1)
+
+    def test_diagnostic_is_content_free_and_names_the_reason(self):
+        tr = Tracer(TraceInit(agent_id="a", model="m", provider="p", budget_tokens=10))
+        tr.page({"tool": "read_file", "args": {"path": "notes/secret-a.md"},
+                 "content": "SECRET BODY"})
+        refs, diag = tr.resolve_identity_tokens([["secret-a.md"]],
+                                                content_hash="sha256:deadbeef")
+        self.assertEqual(refs, [])
+        self.assertEqual(set(diag), {"reason", "exact", "matches"})
+        self.assertEqual(diag["reason"], "no_ref")
+        self.assertEqual(diag["exact"], 0)
+        self.assertNotIn("secret", json.dumps(diag))
+
+    def test_ambiguous_hash_is_named_ambiguous(self):
+        tr = Tracer(TraceInit(agent_id="a", model="m", provider="p", budget_tokens=10))
+        tr.page({"tool": "read_file", "args": {"path": "notes/a.md"}, "content": "same"})
+        tr.page({"tool": "read_file", "args": {"path": "./a.md"}, "content": "same"})
+        h = tr._declared['tool:read_file({"path":"notes/a.md"})']["contentHash"]
+        refs, diag = tr.resolve_identity_tokens([["a.md"]], content_hash=h)
+        self.assertEqual(len(refs), 2)
+        self.assertEqual(diag["reason"], "ambiguous_ref")
+        self.assertEqual(diag["exact"], 2)
+
+    def test_mismatch_diagnostic_hashes_ids_and_writes_no_raw_id(self):
+        traces = Path(tempfile.mkdtemp(prefix="ctxvm-route-traces-"))
+        with mock.patch.dict(os.environ, {"CTXVM_TRACE_DIR": str(traces)}):
+            live._log_session_mismatch("record_plan", "sid-target", "sid-origin")
+        log = (traces / "_swallowed.log").read_text()
+        self.assertIn("shadow_session_mismatch match=false", log)
+        self.assertNotIn("sid-target", log)
+        self.assertNotIn("sid-origin", log)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

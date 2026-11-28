@@ -69,13 +69,15 @@ records — never engine behavior. A malformed env value is an ABSENCE (the
 preregistered number applies), never a silent zero.
 """
 
+import contextvars
 import copy
 import hashlib
+import inspect
 import json
 import os
 import re
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, Optional, Set, Tuple
 
 try:  # host ABC, present inside hermes; absent in the plugin's own test suite
     from agent.context_engine import ContextEngine  # type: ignore
@@ -284,10 +286,66 @@ ACTIVATIONS = {"select": 0, "firstTs": None, "lastTs": None}
 # Module-global entry counter: a measurement read through another object has misled this card three
 # times; this one cannot be out of step with the code path that ran.
 ENTERED = {"n": 0}
-# Module-global observer slot. Per-session callbacks have now been lost to instance identity three
-# times (clone at build, second registration, sidecar reading another object); a module global cannot
-# be out of step with the code that fires it.
-OBSERVER: Dict[str, Any] = {"cb": None, "plan": None}
+# ---- per-session observer routing -------------------------------------------
+# One engine instance serves every session in a gateway, and the host deep-copies it per agent. A
+# single process-global callback slot delivered the LAST registrant's callback to every session:
+# measured 2026-11-28, two collectors overlapped for 836 s and 25 shadow records were handed to the
+# wrong tracer, which could not resolve their page ids and discarded them
+# (`packages/hermes/BUG_REPORT.md`). Routing is now keyed by an explicit session id. The plugin binds
+# that id task-locally at the turn boundary (`pre_llm_call`, `pre_api_request`), which runs in the same
+# context as the host's `select_context` call when plugin hook timeouts are off — the shipped default.
+# A bound session with no registered observer is a NO-DELIVERY, never a fallback to another session.
+_OBSERVERS: Dict[str, Dict[str, Any]] = {}
+# Unnamed slot: only for engines driven without a session (the plugin's own tests, a single-shot CLI).
+# It is never used while a session id is bound.
+_LEGACY_OBSERVER: Dict[str, Any] = {"cb": None, "plan": None}
+_SESSION_ID: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar(
+    "ctxvm_session_id", default=None)
+# Backwards-compatible name: readers and older tests refer to the unnamed slot as OBSERVER.
+OBSERVER: Dict[str, Any] = _LEGACY_OBSERVER
+
+
+def bind_session(session_id: Optional[str]) -> "contextvars.Token":
+    """Bind the session that owns the calling task; an empty id unbinds (fail closed)."""
+    return _SESSION_ID.set(str(session_id) if session_id else None)
+
+
+def reset_session(token: Any) -> None:
+    """Undo :func:`bind_session`. Never raises: an expired token must not break a turn."""
+    try:
+        _SESSION_ID.reset(token)
+    except Exception:  # noqa: BLE001 - a stale token means the binding is already gone
+        pass
+
+
+def current_session() -> Optional[str]:
+    """The session bound to this task, or None."""
+    return _SESSION_ID.get()
+
+
+def _observer_for(kind: str, session_id: Optional[str] = None) -> Optional[Callable[..., Any]]:
+    """Resolve one observer channel for a session. Unknown session → None (no delivery)."""
+    sid = _SESSION_ID.get() if session_id is None else (str(session_id) if session_id else None)
+    if sid is None:
+        return _LEGACY_OBSERVER.get(kind)
+    entry = _OBSERVERS.get(sid)
+    return entry.get(kind) if isinstance(entry, dict) else None
+
+
+def _deliver(callback: Callable[..., Any], payload: Dict[str, Any],
+             session_id: Optional[str] = None) -> None:
+    """Call an observer with the session it was emitted for; one-arg callbacks keep working."""
+    sid = _SESSION_ID.get() if session_id is None else session_id
+    try:
+        params = inspect.signature(callback).parameters
+        accepts_session = ("session_id" in params
+                           or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()))
+    except (TypeError, ValueError):  # builtins, C callables, unusual wrappers
+        accepts_session = False
+    if accepts_session:
+        callback(payload, session_id=sid)
+    else:
+        callback(payload)
 # Two channels on purpose. `cb` reports EVICTIONS and stays silent on a no-op (L7, pinned by a test);
 # `plan` reports the budget DECISION on every selection, including the two no-change reasons, because
 # "the plan found nothing" and "the engine was never asked" are different facts (H9).
@@ -457,7 +515,7 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
     # ---- the selection seam (§3.3) ---------------------------------------------
 
     def _emit_shadow_plan(self, messages: List[Dict[str, Any]], pol: Dict[str, Any],
-                          applied: bool) -> None:
+                          applied: bool, session_id: Optional[str] = None) -> None:
         """Counterfactual keep-law plan for a CONTROL session. Uses a fresh
         short-lived engine: no live page/pin mutation, no request change. The
         observer receives a shadow payload; the live return stays None."""
@@ -489,19 +547,21 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
                 requestUnchanged=True,
                 dropped=[sorted(units[i].id_toks) for i in sorted(dropped) if i in units],
                 droppedPages=[{"ids": sorted(units[i].id_toks), "tokens": units[i].tokens,
-                               "contentHash": units[i].content_hash}
+                               "contentHash": units[i].content_hash, "kind": "tool_result"}
                               for i in sorted(dropped) if i in units],
                 repositionedPages=[{"ids": sorted(by_key[k].id_toks),
                                     "tokens": by_key[k].tokens,
-                                    "contentHash": by_key[k].content_hash}
+                                    "contentHash": by_key[k].content_hash,
+                                    "kind": "tool_result"}
                                    for k in sorted(repositioned) if k in by_key],
                 budgetTokens=budget, prefixHash="sha256:" + digest,
                 selectionMode="fresh", policyMode=(pol or {}).get("selectionMode"),
                 policyModeSource=(pol or {}).get("selectionModeSource"), modeExplicit=False,
                 selectionHash=shadow._selection_hash(dropped, repositioned, units),
                 trigger=None, callIndex=len(CALL_LOG))
-            if OBSERVER["plan"] is not None:
-                OBSERVER["plan"](payload)
+            plan_cb = _observer_for("plan", session_id)
+            if plan_cb is not None:
+                _deliver(plan_cb, payload, session_id)
         except Exception:  # noqa: BLE001 - shadow observation must never break a turn
             pass
 
@@ -652,7 +712,8 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
         # separate "the plan found nothing" from "the engine was never asked" — three closed cells
         # were diagnosed with arithmetic that this states in one word.
         try:
-            if OBSERVER["plan"] is not None:
+            plan_cb = _observer_for("plan")
+            if plan_cb is not None:
                 by_key = {u.key: u for u in units.values()}
                 _changed = set(dropped)
                 for _u in units.values():
@@ -666,7 +727,7 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
                 _digest = hashlib.sha256(
                     json.dumps(_probe, sort_keys=True, default=str).encode("utf-8")
                 ).hexdigest()[:16]
-                OBSERVER["plan"](dict(plan_facts,
+                _deliver(plan_cb, dict(plan_facts,
                                       stubDropped=self._stub_dropped,
                                       stubCount=(len(dropped) if self._stub_dropped == "recoverable" else 0),
                                       shadowSelection=self._shadow_selection,
@@ -675,11 +736,13 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
                                       requestUnchanged=True,
                                       droppedPages=[{"ids": sorted(units[i].id_toks),
                                                      "tokens": units[i].tokens,
-                                                     "contentHash": units[i].content_hash}
+                                                     "contentHash": units[i].content_hash,
+                                                     "kind": "tool_result"}
                                                     for i in sorted(dropped) if i in units],
                                       repositionedPages=[{"ids": sorted(by_key[k].id_toks),
                                                           "tokens": by_key[k].tokens,
-                                                          "contentHash": by_key[k].content_hash}
+                                                          "contentHash": by_key[k].content_hash,
+                                                          "kind": "tool_result"}
                                                          for k in sorted(repositioned) if k in by_key],
                                       # page.evict rows: exact stub text from the assembly, with the
                                       # producing page's identity tokens for the tracer's refs join.
@@ -777,8 +840,9 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
         # residency was capped at the budget — a real treatment that no capture could witness.
         try:
             evicted = sum(units[i].tokens for i in dropped if i in units)
-            if OBSERVER["cb"] is not None and (dropped or repositioned):
-                OBSERVER["cb"]({
+            eviction_cb = _observer_for("cb")
+            if eviction_cb is not None and (dropped or repositioned):
+                _deliver(eviction_cb, {
                     "evictedTokens": evicted,
                     "dropped": [sorted(units[i].id_toks) for i in sorted(dropped) if i in units],
                     "repositioned": sorted(repositioned),
@@ -900,17 +964,45 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
                 if toks and not toks.isdisjoint(words):
                     page["prose_mentions"] = page.get("prose_mentions", 0) + 1  # telemetry, never a pin
 
-    def set_observer(self, callback: Any, plan_callback: Any = None) -> None:
-        """Install the per-session observers the plugin uses to record selections (W8C, H9).
+    def set_observer(self, session_id: Any = None, callback: Any = None,
+                     plan_callback: Any = None) -> None:
+        """Install observers, keyed by the session that owns them.
+
+        Two forms:
+
+            set_observer(evictions_cb, plan_cb=None)          # unnamed single-session use
+            set_observer(session_id, evictions_cb, plan_cb)   # per-session routing (the plugin)
+
+        The plugin uses the named form only: one engine serves every session in a gateway, so an
+        unnamed process-global slot delivers the last registrant's callback to every session
+        (measured 2026-11-28: 25 shadow records written through the wrong tracer).
 
         `callback` receives evictions only (L7: an unchanged request reports nothing).
         `plan_callback` receives every selection's plan facts — reason, floor, dropped tokens,
         prefix probe — so a capture can say why a request did or did not change.
         """
-        self._observer_ref[0] = callback
-        OBSERVER["cb"] = callback
+        if callable(session_id):
+            # Legacy positional form: (callback) or (callback, plan_callback). Never served while a
+            # session is bound, so it cannot leak across sessions.
+            callback, plan_callback, session_id = session_id, callback, None
+        if callback is None:
+            raise TypeError("set_observer needs a callback")
+        if session_id is None or session_id == "":
+            self._observer_ref[0] = callback
+            OBSERVER["cb"] = callback
+            if plan_callback is not None:
+                OBSERVER["plan"] = plan_callback
+            return
+        sid = str(session_id).strip()
+        if not sid:
+            raise ValueError("set_observer requires a non-empty session id")
+        entry = _OBSERVERS.setdefault(sid, {"cb": None, "plan": None})
+        entry["cb"] = callback
         if plan_callback is not None:
-            OBSERVER["plan"] = plan_callback
+            entry["plan"] = plan_callback
+        # Shared slot the host's per-agent clone reads; naming an observer never writes the unnamed
+        # legacy slot, so an unbound emission cannot reach a named session's callback.
+        self._observer_ref[0] = callback
 
     def note_refault(self, args: Any) -> int:
         """W8C: the model asked for the same page again — pin it, at CALL time.
