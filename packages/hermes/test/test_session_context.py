@@ -686,6 +686,130 @@ class RuntimeRegistryTests(unittest.TestCase):
         ce.clear_all_session_contexts()
 
 
+class LifecycleCleanupTests(unittest.TestCase):
+    """Per-turn end keeps identity; finalize clears the exact validated partition."""
+
+    def setUp(self):
+        import tempfile
+        import live
+        from live import context_engine as ce
+        self.live = live
+        self.ce = ce
+        live._clear_env_for_tests()
+        ce.clear_all_session_contexts()
+        self.home = tempfile.mkdtemp(prefix="ctxvm-life-")
+
+    def tearDown(self):
+        self.ce.clear_all_session_contexts()
+        self.live._clear_env_for_tests()
+
+    def _ctx_obj(self, **over):
+        over.setdefault("generation", 1)
+        return context(**over)
+
+    def _register_live(self):
+        import os
+        from unittest import mock
+
+        class Ctx:
+            def __init__(self):
+                self.hooks = {}
+                self.commands = {}
+
+            def register_hook(self, name, cb):
+                self.hooks[name] = cb
+                return lambda: None
+
+            def on_unload(self, cb):
+                return None
+
+            def register_command(self, name, cb, description=""):
+                self.commands[name] = cb
+                return None
+
+            def get_config(self, key):
+                return None
+
+            def register_context_engine(self, engine):
+                self.engine = engine
+
+        env = mock.patch.dict(os.environ, {"HERMES_HOME": self.home})
+        env.start()
+        self.addCleanup(env.stop)
+        ctx = Ctx()
+        self.live.register(ctx)
+        return ctx
+
+    def test_per_turn_end_keeps_the_context_and_turn_two_validates(self):
+        ctx = self._register_live()
+        value = self._ctx_obj()
+        ctx.hooks["on_session_start"](session_id="sess-1", model="m", provider="p",
+                                      session_context=value)
+        ctx.hooks["pre_llm_call"](session_id="sess-1", conversation_history=_messages(),
+                                  session_context=value)
+        self.assertIsNotNone(self.ce.current_session_context("sess-1", "default"))
+        ctx.hooks["on_session_end"](session_id="sess-1", messages=[], session_context=value)
+        self.assertIsNotNone(self.ce.current_session_context("sess-1", "default"),
+                             "per-turn end must not delete session identity")
+        self.assertIsNotNone(self.ce.validate_session_context("sess-1", value))
+        engine = self.live._state().get("engine_obj")
+        engine.select_context(_messages(), session_id="sess-1", session_context=value)
+
+    def test_finalize_clears_only_a_validated_current_context(self):
+        ctx = self._register_live()
+        gen2 = self._ctx_obj(generation=2)
+        self.ce.register_session_context(gen2)
+        # stale generation-1 payload must not delete the generation-2 entry
+        ctx.hooks["on_session_finalize"](session_id="sess-1",
+                                         session_context=self._ctx_obj(generation=1))
+        self.assertIsNotNone(self.ce.current_session_context("sess-1", "default"))
+        # malformed payload with only a profile must not delete anything
+        ctx.hooks["on_session_finalize"](session_id="sess-1",
+                                         session_context={"profile_id": "default"})
+        self.assertIsNotNone(self.ce.current_session_context("sess-1", "default"))
+        ctx.hooks["on_session_finalize"](session_id="sess-1", session_context=gen2)
+        self.assertIsNone(self.ce.current_session_context("sess-1", "default"))
+
+    def test_context_free_finalize_is_ambiguous_and_keeps_both_profiles(self):
+        self._register_live()
+        a = self._ctx_obj(profile_id="profile-a")
+        b = self._ctx_obj(profile_id="profile-b")
+        self.ce.register_session_context(a)
+        self.ce.register_session_context(b)
+        ctx = self._register_live()
+        ctx.hooks["on_session_finalize"](session_id="sess-1")
+        self.assertIsNotNone(self.ce.current_session_context("sess-1", "profile-a"))
+        self.assertIsNotNone(self.ce.current_session_context("sess-1", "profile-b"))
+
+    def test_preturn_registration_covers_resume_without_session_start(self):
+        ctx = self._register_live()
+        value = self._ctx_obj()
+        self.assertIsNone(self.ce.current_session_context("sess-1", "default"))
+        ctx.hooks["pre_llm_call"](session_id="sess-1", conversation_history=_messages(),
+                                  session_context=value)
+        self.assertIsNotNone(self.ce.current_session_context("sess-1", "default"))
+
+    def test_engine_real_boundary_end_clears_validated_partition(self):
+        self.ce.clear_all_session_contexts()
+        value = self._ctx_obj()
+        self.ce.register_session_context(value)
+        engine = self.ce.build_engine(v_budget=24000)
+        engine.clear_all_observers()
+        key = sc.session_key(value)
+        engine.set_observer("sess-1", lambda p: None, lambda p: None, session_key=key)
+        engine.on_session_end("sess-1", [], session_context=value)
+        self.assertIsNone(self.ce.current_session_context("sess-1", "default"))
+        self.assertIsNone(engine._observer_for("plan", "sess-1"))
+
+    def test_malformed_supplied_profile_fails_closed(self):
+        from live import context_engine as ce
+        ce.clear_all_session_contexts()
+        ce.register_session_context(self._ctx_obj(profile_id="profile-a"))
+        for bad in ("a/b", "\ud800", "", ".", 7, None):
+            self.assertIsNone(ce.current_session_context("sess-1", bad), bad)
+        self.assertIsNotNone(ce.current_session_context("sess-1"))
+
+
 def _messages():
     messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": "go"}]
     for index in range(10):
@@ -769,7 +893,8 @@ class LiveRegistrationTests(unittest.TestCase):
             registered = module.current_session_context("live-s")
             self.assertIsNotNone(registered)
             self.assertEqual(registered["generation"], 1)
-            ctx.hooks["on_session_end"](session_id="live-s", messages=[])
+            ctx.hooks["on_session_finalize"](session_id="live-s",
+                                             session_context=context(session_id="live-s"))
             self.assertIsNone(module.current_session_context("live-s"))
 
 

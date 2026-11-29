@@ -657,7 +657,7 @@ class LiveAdapterTests(unittest.TestCase):
         register(FakeCtx())
         # Hooks are always registered (gating is lazy per-call); the key invariant
         # is that no plugin instance is created and no traces are written.
-        self.assertEqual(len(calls), 11)  # 7 hooks (W8: +post_api_request) + 3 commands (trace/help/start) + 1 unload
+        self.assertEqual(len(calls), 12)  # 8 hooks (W8: +post_api_request; Step 1: +on_session_finalize) + 3 commands + 1 unload
         self.assertIn(("hook", "on_session_start"), calls)
         self.assertIn(("hook", "pre_api_request"), calls)
         self.assertIn(("command", "ctxvm-trace"), calls)

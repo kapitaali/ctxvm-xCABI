@@ -96,7 +96,7 @@ from uc3_planner import UC3Planner
 
 # Bumped whenever the adapter's wire behaviour changes. Written into every
 # .meta.json so a stale in-process copy is identifiable from its output alone.
-PLUGIN_VERSION = "0.13.45"
+PLUGIN_VERSION = "0.13.46"
 
 
 def _context_engine_module():
@@ -1797,6 +1797,14 @@ def register(ctx) -> None:
     def on_pre_llm_call(**kwargs: Any) -> None:
         _stamp_environment(kwargs)
         stats["pre_llm_calls"] += 1
+        # Defense in depth for resume/compression boundaries that bypass on_session_start: an
+        # idempotent registration of the host's already-minted context (never mints a generation).
+        _preturn_context = kwargs.get("session_context")
+        if _preturn_context is not None:
+            try:
+                _context_engine_module().register_session_context(_preturn_context)
+            except Exception as _exc:  # noqa: BLE001 - stale/foreign fails closed
+                _swallow("session_context_preturn_register", _exc)
         _witness("pre_llm (context)")
         features = _features()
         vm = _ensure_plugin()
@@ -1927,7 +1935,8 @@ def register(ctx) -> None:
                     try:
                         _sc = _context_engine_module()._session_context
                         _parsed_context = _sc.parse_session_context(_payload_context)
-                        if _parsed_context is not None and _parsed_context.session_id == _sid:
+                        _ctx_sid = _sc.normalize_context_id(kwargs.get("session_id", ""))
+                        if _parsed_context is not None and _parsed_context.session_id == _ctx_sid:
                             _observer_kwargs["session_key"] = _sc.session_key(_parsed_context)
                     except Exception:  # noqa: BLE001 - legacy registration still proceeds
                         _observer_kwargs = {}
@@ -1942,6 +1951,27 @@ def register(ctx) -> None:
         for uc in _enabled_stubs(features):
             uc.on_pre_llm_call(kwargs)
 
+    def _cleanup_session_partition(kwargs: Any, *, where: str) -> bool:
+        """Validate the payload context against the registered core/generation, then clear its key."""
+        try:
+            module = _context_engine_module()
+            sc = module._session_context
+            sid = sc.normalize_context_id(kwargs.get("session_id", ""))
+            valid = module.validate_session_context(sid, kwargs.get("session_context"))
+            engine = _state().get("engine_obj")
+            if valid is None or engine is None:
+                return False
+            key = sc.session_key(valid)
+            try:
+                engine.clear_observer(valid.session_id, session_key=key)
+            except TypeError:  # an engine copy without keyed cleanup
+                engine.clear_observer(valid.session_id)
+            module.clear_session_context(valid.session_id, profile_id=valid.profile_id)
+            return True
+        except Exception as _exc:  # noqa: BLE001 - cleanup must never break a turn
+            _swallow(where, _exc)
+            return False
+
     def on_session_end(**kwargs: Any) -> None:
         _stamp_environment(kwargs)
         stats["session_ends"] += 1
@@ -1952,39 +1982,17 @@ def register(ctx) -> None:
             vm.on_session_end(kwargs)
         elif TRACE_FEATURE in features:
             stats["skipped_untraced"] += 1
-        try:
-            _flush_traces()
-        finally:
-            # Observer and SessionContext cleanup run even when the flush raises: the session is over
-            # either way, and a retained callback or context would outlive it (review 2026-11-29 §5).
-            _sid = _normalize_session_id(kwargs.get("session_id", ""))
-            _engine = _state().get("engine_obj")
-            if _sid and _engine is not None and hasattr(_engine, "clear_observer"):
-                try:
-                    _clear_kwargs: dict[str, Any] = {}
-                    _payload_context = kwargs.get("session_context")
-                    try:
-                        _sc = _context_engine_module()._session_context
-                        _parsed_context = _sc.parse_session_context(_payload_context)
-                        if _parsed_context is not None and _parsed_context.session_id == _sid:
-                            _clear_kwargs["session_key"] = _sc.session_key(_parsed_context)
-                        if "session_key" not in inspect.signature(_engine.clear_observer).parameters:
-                            _clear_kwargs = {}
-                    except Exception:  # noqa: BLE001 - legacy clear still proceeds
-                        _clear_kwargs = {}
-                    _engine.clear_observer(_sid, **_clear_kwargs)
-                except Exception as _exc:  # noqa: BLE001 - cleanup must never break a turn
-                    _swallow("clear_observer", _exc)
-            if _sid:
-                try:
-                    _payload_context = kwargs.get("session_context")
-                    _profile = (_payload_context.get("profile_id")
-                                if isinstance(_payload_context, dict) else None)
-                    _context_engine_module().clear_session_context(_sid, profile_id=_profile)
-                except Exception as _exc:  # noqa: BLE001 - cleanup must never break a turn
-                    _swallow("clear_session_context", _exc)
+        # `on_session_end` is PER-TURN (hermes_cli/lifecycle.py): flush observers/traces here, but
+        # never delete the session-lifetime SessionContext. Real cleanup lives in
+        # `on_session_finalize` and in the engine's real-boundary `on_session_end`.
+        _flush_traces()
         for uc in _enabled_stubs(features):
             uc.on_session_end(kwargs)
+
+    def on_session_finalize(**kwargs: Any) -> None:
+        """Real session boundary: remove the exact plugin partition, validated against the registry."""
+        _stamp_environment(kwargs)
+        _cleanup_session_partition(kwargs, where="session_finalize_cleanup")
 
     # --- Slash command: /ctxvm-trace ---------------------------------------
 
@@ -2554,6 +2562,7 @@ def register(ctx) -> None:
     ctx.register_hook("post_api_request", on_post_api_request)
 
     ctx.register_hook("on_session_end", on_session_end)
+    ctx.register_hook("on_session_finalize", on_session_finalize)
 
     # Register slash command for runtime start/stop/status
     ctx.register_command(

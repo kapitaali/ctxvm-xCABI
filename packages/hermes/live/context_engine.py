@@ -80,7 +80,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, List, Optional, Set, Tuple
 
 # Bumped with the adapter's wire behaviour; the host's effective-config hash includes it.
-PLUGIN_VERSION = "0.13.45"
+PLUGIN_VERSION = "0.13.46"
 
 try:  # package import (`live.context_engine`)
     from . import session_context as _session_context
@@ -364,7 +364,10 @@ def register_session_context(context: Any) -> str:
         return "replaced"
 
 
-def current_session_context(session_id: Any, profile_id: Any = None) -> Optional[Any]:
+_PROFILE_UNSET: Any = object()
+
+
+def current_session_context(session_id: Any, profile_id: Any = _PROFILE_UNSET) -> Optional[Any]:
     """The registered context for a session; with no profile, only when exactly one matches.
 
     Contextual ids use normalized-id (NFC) semantics; the looser legacy grammar remains only for
@@ -373,17 +376,20 @@ def current_session_context(session_id: Any, profile_id: Any = None) -> Optional
     sid = _session_context.normalize_context_id(session_id)
     if sid is None:
         return None
-    if isinstance(profile_id, str):
-        profile_id = _session_context.normalize_context_id(profile_id)
-    with _SESSION_CONTEXTS_LOCK:
-        if profile_id is not None:
-            keys = {_session_context.session_key_for(profile_id, sid)} if isinstance(profile_id, str) else set()
-        else:
-            keys = set(_SESSION_INDEX.get(sid) or ())
-        if len(keys) != 1:
+    if profile_id is not _PROFILE_UNSET:
+        # Supplied-but-invalid must fail closed; never fall back to the unqualified partition.
+        if not isinstance(profile_id, str):
             return None
-        entry = _SESSION_CONTEXTS.get(next(iter(keys)))
-        return dict(entry["context"].as_dict()) if entry is not None else None
+        normalized_profile = _session_context.normalize_context_id(profile_id)
+        if normalized_profile is None:
+            return None
+        keys = {_session_context.session_key_for(normalized_profile, sid)}
+    else:
+        keys = set(_SESSION_INDEX.get(sid) or ())
+    if len(keys) != 1:
+        return None
+    entry = _SESSION_CONTEXTS.get(next(iter(keys)))
+    return dict(entry["context"].as_dict()) if entry is not None else None
 
 
 def validate_session_context(session_id: Any, context: Any) -> Optional[Any]:
@@ -403,7 +409,7 @@ def validate_session_context(session_id: Any, context: Any) -> Optional[Any]:
     return parsed
 
 
-def clear_session_context(session_id: Any, profile_id: Any = None) -> bool:
+def clear_session_context(session_id: Any, profile_id: Any = _PROFILE_UNSET) -> bool:
     """Drop runtime entries for a session (one profile when named). Never touches durable state.
 
     An unqualified call clears only an UNAMBIGUOUS single partition; an ambiguous raw id clears
@@ -413,9 +419,13 @@ def clear_session_context(session_id: Any, profile_id: Any = None) -> bool:
     if sid is None:
         return False
     with _SESSION_CONTEXTS_LOCK:
-        if isinstance(profile_id, str):
-            profile_id = _session_context.normalize_context_id(profile_id)
-            keys = {_session_context.session_key_for(profile_id, sid)} if profile_id else set()
+        if profile_id is not _PROFILE_UNSET:
+            if not isinstance(profile_id, str):
+                return False
+            normalized_profile = _session_context.normalize_context_id(profile_id)
+            if normalized_profile is None:
+                return False
+            keys = {_session_context.session_key_for(normalized_profile, sid)}
         else:
             keys = set(_SESSION_INDEX.get(sid) or ())
             if len(keys) > 1:
@@ -648,6 +658,16 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
                                 current_tokens: Optional[int] = None,
                                ) -> Tuple[List[Dict[str, Any]], int]:
         return messages, 0  # preregistered no-op (§4): all selection lives here
+
+    def on_session_end(self, session_id: str, messages: Any = None, *,
+                       session_context: Any = None) -> None:
+        """Real boundary (host shutdown/unload): clear the validated partition's runtime state."""
+        valid = validate_session_context(session_id, session_context)
+        if valid is None:
+            return
+        key = _session_context.session_key(valid)
+        self.clear_observer(valid.session_id, session_key=key)
+        clear_session_context(valid.session_id, profile_id=valid.profile_id)
 
     # ---- Step 1 effective-config facts -----------------------------------------
 
