@@ -76,9 +76,12 @@ def main(argv=None) -> int:
     elif args.host_archive:
         sys.path.insert(0, str(args.host_archive))
         from agent.context_engine import resolve_host_capabilities
-        build_id = args.host_build
+        build_id = (args.host_build or "").strip()
         if not build_id:
             raise SystemExit("--host-build (or HERMES_HOST_BUILD) is required with --host-archive")
+        import re as _re
+        if _re.fullmatch(r"[0-9a-f]{40}", build_id):
+            build_id = "git:" + build_id
         capability = resolve_host_capabilities(
             build_id, resolved_at=args.resolved_at, hook_timeout_ms=30000,
             hook_dispatch_mode="bounded_worker")

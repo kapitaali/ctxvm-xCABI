@@ -96,7 +96,7 @@ from uc3_planner import UC3Planner
 
 # Bumped whenever the adapter's wire behaviour changes. Written into every
 # .meta.json so a stale in-process copy is identifiable from its output alone.
-PLUGIN_VERSION = "0.13.46"
+PLUGIN_VERSION = "0.13.47"
 
 
 def _context_engine_module():
@@ -1800,11 +1800,13 @@ def register(ctx) -> None:
         # Defense in depth for resume/compression boundaries that bypass on_session_start: an
         # idempotent registration of the host's already-minted context (never mints a generation).
         _preturn_context = kwargs.get("session_context")
+        _preturn_rejected = False
         if _preturn_context is not None:
             try:
                 _context_engine_module().register_session_context(_preturn_context)
             except Exception as _exc:  # noqa: BLE001 - stale/foreign fails closed
                 _swallow("session_context_preturn_register", _exc)
+                _preturn_rejected = True
         _witness("pre_llm (context)")
         features = _features()
         vm = _ensure_plugin()
@@ -1929,14 +1931,16 @@ def register(ctx) -> None:
 
                 # Named registration only, and only on an engine that declares the named API. A
                 # missing id registers nothing: there is no implicit unnamed slot to fall back to.
-                if _sid and getattr(engine, "supports_named_observers", False):
+                if (_sid and getattr(engine, "supports_named_observers", False)
+                        and not _preturn_rejected):
                     _observer_kwargs: dict[str, Any] = {}
                     _payload_context = kwargs.get("session_context")
                     try:
                         _sc = _context_engine_module()._session_context
-                        _parsed_context = _sc.parse_session_context(_payload_context)
                         _ctx_sid = _sc.normalize_context_id(kwargs.get("session_id", ""))
-                        if _parsed_context is not None and _parsed_context.session_id == _ctx_sid:
+                        _parsed_context = _context_engine_module().validate_session_context(
+                            _ctx_sid, _payload_context)
+                        if _parsed_context is not None:
                             _observer_kwargs["session_key"] = _sc.session_key(_parsed_context)
                     except Exception:  # noqa: BLE001 - legacy registration still proceeds
                         _observer_kwargs = {}

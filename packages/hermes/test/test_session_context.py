@@ -227,6 +227,9 @@ class SessionContextValueTests(unittest.TestCase):
                      {"plugin_version": "0.13.44\n"}, {"profile_id": "e\u0301"}):
             self.assertIsNone(sc.parse_effective_config_values({**base, **over}), over)
         self.assertIsNotNone(sc.parse_effective_config_values(base))
+        self.assertIsNone(sc.parse_effective_config_values({**base, "hook_timeout_ms": 0}))
+        self.assertIsNotNone(sc.parse_effective_config_values(
+            {**base, "hook_timeout_ms": 0, "hook_dispatch_mode": "inline"}))
 
     def test_timestamps_are_real_calendar_times(self):
         for bad in ("2026-99-99T99:99:99.999Z", "2026-02-30T00:00:00.000Z",
@@ -733,7 +736,11 @@ class LifecycleCleanupTests(unittest.TestCase):
             def register_context_engine(self, engine):
                 self.engine = engine
 
-        env = mock.patch.dict(os.environ, {"HERMES_HOME": self.home})
+        env = mock.patch.dict(os.environ, {
+            "HERMES_HOME": self.home,
+            "CTXVM_FEATURES": "trace",
+            "CTXVM_TRACE_DIR": os.path.join(self.home, "traces"),
+        })
         env.start()
         self.addCleanup(env.stop)
         ctx = Ctx()
@@ -800,6 +807,21 @@ class LifecycleCleanupTests(unittest.TestCase):
         engine.on_session_end("sess-1", [], session_context=value)
         self.assertIsNone(self.ce.current_session_context("sess-1", "default"))
         self.assertIsNone(engine._observer_for("plan", "sess-1"))
+
+    def test_stale_pre_llm_context_does_not_install_observers(self):
+        ctx = self._register_live()
+        gen2 = self._ctx_obj(generation=2)
+        self.ce.register_session_context(gen2)
+        ctx.hooks["pre_llm_call"](session_id="sess-1", conversation_history=_messages(),
+                                  session_context=self._ctx_obj(generation=1))
+        engine = self.live._state().get("engine_obj")
+        self.assertIsNone(engine._observer_for("plan", "sess-1"),
+                          "a rejected pre-turn context must not install observers")
+        self.assertIsNotNone(self.ce.current_session_context("sess-1", "default"))
+        ctx.hooks["pre_llm_call"](session_id="sess-1", conversation_history=_messages(),
+                                  session_context=gen2)
+        self.assertIsNotNone(engine._observer_for(
+            "plan", "sess-1", session_key=sc.session_key(gen2)))
 
     def test_malformed_supplied_profile_fails_closed(self):
         from live import context_engine as ce

@@ -436,6 +436,10 @@ def parse_effective_config_values(values: Any) -> Optional[Dict[str, Any]]:
             if item is not None and (not isinstance(item, str) or not _HASH_RE.fullmatch(item)):
                 return None
         ordered[name] = item
+    timeout = ordered["hook_timeout_ms"]
+    dispatch = ordered["hook_dispatch_mode"]
+    if (timeout == 0) != (dispatch == "inline"):
+        return None  # contradictory timeout/dispatch pair
     return ordered
 
 
