@@ -157,6 +157,23 @@ class EngineCarriageTests(unittest.TestCase):
             # A later duplicate of a collided key must not re-enter the map.
             self.assertEqual(ce._validated_page_keys({"c0": a, "c1": b, "c2": a}), {})
 
+    def test_override_cannot_introduce_foreign_page_keys(self):
+        ce.register_session_context(self.ctx)
+        own = page_key(hash_value="sha256:aaaaaaaa")
+        foreign = page_key(ref="tool:foreign()", hash_value="sha256:bbbbbbbb")
+        self.assertTrue(ce.register_page_keys("sess-1", self.ctx, {"c0": own}))
+        valid = sc.parse_session_context(self.ctx)
+        self.assertEqual(ce._registered_page_keys(valid, {"c0": own, "foreign": foreign}),
+                         {"c0": own})
+
+    def test_page_key_documents_are_stripped_before_sidecar_state(self):
+        secret = "SECRET_RAW_REF_probe_zzz_123"
+        key = page_key(ref=secret)
+        payload = {"droppedPages": [{"ids": ["x"], "pageKey": key}],
+                   "removed": [{"tokens": 1, "pageKey": key}]}
+        self.assertNotIn("pageKey", json.dumps(live._without_page_keys(payload)))
+        self.assertNotIn(secret, json.dumps(live._without_page_keys(payload)))
+
     def test_exact_key_reaches_plan_observer(self):
         ce.register_session_context(self.ctx)
         keys = {f"c{i}": page_key(ref=f"tool:read_file(path=\"f{i}.md\")",

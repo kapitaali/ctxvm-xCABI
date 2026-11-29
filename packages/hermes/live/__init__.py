@@ -1374,6 +1374,16 @@ class _PayloadFieldError(ValueError):
         super().__init__(f"shadow_record_invalid reason={code}")
 
 
+def _without_page_keys(value: Any) -> Any:
+    """Remove in-memory PageKey documents before any payload reaches a sidecar."""
+    if isinstance(value, dict):
+        return {key: _without_page_keys(item) for key, item in value.items()
+                if key != "pageKey"}
+    if isinstance(value, (list, tuple)):
+        return [_without_page_keys(item) for item in value]
+    return value
+
+
 def _write_shadow_record(session_id: Any, payload: Dict[str, Any], tracer: Any,
                          session_match: Optional[bool] = None) -> None:
     """Append one content-free shadow record under the OPT-IN profile's home.
@@ -1867,7 +1877,7 @@ def register(ctx) -> None:
                                 "i": payload.get("callIndex", len(_calls)),
                                 "before": _before, "after": _after,
                                 "dropped": payload.get("droppedCount"),
-                                "removed": payload.get("removed") or [],
+                                "removed": _without_page_keys(payload.get("removed") or []),
                             })
                             del _calls[:-500]      # a session longer than 500 calls truncates head
                             _st.setdefault("selections_by_session", {})[_target] = \
@@ -1920,7 +1930,7 @@ def register(ctx) -> None:
                             _log_session_mismatch("record_plan", _target, session_id)
                             return
                         if (payload or {}).get("shadowSelection"):
-                            _write_shadow_record(_target, dict(payload or {}),
+                            _write_shadow_record(_target, _without_page_keys(dict(payload or {})),
                                                  _vm.tracer_for(_target),
                                                  session_match=_match)
                             _st = _state()
@@ -1931,7 +1941,8 @@ def register(ctx) -> None:
                         if (payload or {}).get("shadow"):
                             return
                         _st = _state()
-                        _st.setdefault("plan_by_session", {})[_target] = dict(payload or {})
+                        _st.setdefault("plan_by_session", {})[_target] = _without_page_keys(
+                            dict(payload or {}))
                         _tally = _st.setdefault("plan_tally_by_session", {}).setdefault(
                             _target, {"fits": 0, "floor_bust": 0, "evicted": 0})
                         _reason = (payload or {}).get("reason")

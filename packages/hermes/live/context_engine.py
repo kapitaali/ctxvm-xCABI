@@ -473,16 +473,23 @@ def register_page_keys(session_id: Any, context: Any, page_keys: Any) -> bool:
 
 
 def _registered_page_keys(valid_context: Any, override: Any = None) -> Dict[str, Dict[str, Any]]:
-    """Explicit call-site map wins; otherwise use the validated session's registered map."""
-    if override is not None:
-        return _validated_page_keys(override)
+    """Use only keys registered for the validated session generation, even with an override.
+
+    An explicit map may narrow/carry already-registered keys, but cannot introduce foreign ones:
+    ownership lives in the session-keyed registry, not in the shape-only PageKey document.
+    """
     if valid_context is None:
         return {}
     with _SESSION_CONTEXTS_LOCK:
         entry = _PAGE_KEYS_BY_SESSION.get(_entry_key(valid_context))
         if entry is None or entry.get("generation") != valid_context.generation:
             return {}
-        return dict(entry.get("keys") or {})
+        allowed = dict(entry.get("keys") or {})
+    if override is None:
+        return allowed
+    supplied = _validated_page_keys(override)
+    return {call_id: value for call_id, value in supplied.items()
+            if allowed.get(call_id) == value}
 
 
 def normalize_session_id(value: Any) -> Optional[str]:

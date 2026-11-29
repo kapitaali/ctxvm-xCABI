@@ -42,9 +42,12 @@ verifier CLI, or lease authority. Those are later cards.
   `content_hash`; declaration failure yields no PageKey.
 - `Tracer.page()` returns the PageKey in its in-memory declaration record, keyed by the normalized
   `tool_call_id` when present.
-- `live/__init__.py` builds a validated `call_id → PageKey` map and passes it to
-  `select_context(page_keys=...)` and `_emit_shadow_plan(page_keys=...)` only when the engine signature
-  supports it. Missing/unsupported maps leave the request unchanged and named PageKey evidence disabled.
+- The Hermes host does not own tracer PageKeys and has no `page_keys` argument at its `select_context`
+  call site. `live/__init__.py` therefore builds the validated `call_id → PageKey` map at the post-tool
+  seam and registers it with the engine under the validated registered `session_key`/generation.
+  `select_context()` and `_emit_shadow_plan()` accept explicit `page_keys` for direct callers and use the
+  session-keyed registry otherwise. Missing/invalid maps leave the request unchanged and named PageKey
+  evidence disabled; no process-global current-session state is introduced.
 - Classification, plan payloads, observers, and a future writer carry the same immutable key object.
   No layer reconstructs it from display tokens, stems, latest-by-ref maps, or tracer history.
 - Raw `logical_ref` stays in memory. Diagnostics must emit only digests/reason codes; the canonical store
