@@ -1,4 +1,4 @@
-# State (updated 2026-11-29; SessionContext card accepted, observer routing accepted, D17 held)
+# State (updated 2026-11-29; SessionContext card owner-routed, observer routing accepted, D17 held)
 
 ## Goal
 Make xCABI an adoptable open trace standard (08.1-UPDATE-PROMPT.md §1). Priority: real data > identical traces > falsifiable metrics > packaging.
@@ -13,12 +13,12 @@ Make xCABI an adoptable open trace standard (08.1-UPDATE-PROMPT.md §1). Priorit
 2. H12 NEGATIVE, mode engaged: no hold on read-once sweep; mid-prefix hole defeats cache (`RR-H12RESULT-20261119`).
 ## In progress (one item: what, blocker, next command)
 - Research lane: P13/P14 (`e10d249`), Part III + §9.2 fix (`d10c325`, `99f62f9`), `datamining/` tracked (`97cf743`), E1 LANDED (`a1bd004`), `fixture-bank/` v2 (2-hop, 442/442) + parked E0/E2 notes LANDED & VERIFIED (`e8149b5`, `RR-E0ENRICH-VERIFY`; E0/E2 $0).
-- Hermes lane: observer routing ACCEPTED at 0.13.41; SessionContext card ACCEPTED as proposed (`RR-SESSION-CONTEXT-CARD-REVIEW`), owner routing pending. Installed copy remains 0.13.37; Step 1 contracts remain accepted.
+- Hermes lane: observer routing ACCEPTED at 0.13.41; SessionContext card OWNER-ROUTED (`RR-SESSION-CONTEXT-CARD-ROUTED`), implementation authorized with independent acceptance required. Installed copy remains 0.13.37.
 
 - **dsh lane (W22):** passive + active stub LANDED in ctxvm/open-dsh (`c623936`, `2eb8b4c`); mirror default, active opt-in. Adapter 35 pass + 1 skip; local mock + real Nous receipts clean (`RR-ACTIVESTUB-REVIEW`).
 - Gateway: pid 3930 holds 0.13.37; nine fresh `w8-shadow` sessions passed trace/schema/checker/replay gates.
 ## Next three (ordered, one line each)
-1. Owner-route the accepted SessionContext card; implementation and independent review follow. Then PageKey/AttemptBundle/writer/verifier/lease cards. No sync/new batch/corpus growth.
+1. Implement the owner-routed SessionContext card against clean host build `H`; independent review follows. Then PageKey/AttemptBundle/writer/verifier/lease cards. No sync/new batch/corpus growth.
 2. E0 double negative PUBLISHED; E2 FAIL 2/5 CLOSED, HELD $0 — retry = new ruling. W8 parked.
 3. G3 prereg, D17 publication, D19/P11/H19 owner-gated; page.evict/stub wire landed.
 
