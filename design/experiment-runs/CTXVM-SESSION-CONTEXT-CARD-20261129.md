@@ -1,7 +1,8 @@
 MASTER PROMPT — Hermes host/plugin lanes: implement `SessionContext` and host capability forwarding
 
-Status: **PROPOSED IMPLEMENTATION CARD — requires owner routing and independent acceptance.**
-Date: 2026-11-29. Authority:
+Status: **OWNER-ROUTED IMPLEMENTATION CARD — implementation authorized; independent acceptance required.**
+Date: 2026-11-29. Owner routing: 2026-11-29 — runtime-absent generation increment and explicit plugin
+`register_session_context()` CAS are mandatory. Authority:
 
 - `design/CTXVM-CAPTURE-ARCHITECTURE-20261129.md`
 - `design/CTXVM-CAPTURE-ARCHITECTURE-ERRATUM-20261129.md`
@@ -82,10 +83,35 @@ Rules:
 - `session_context_hash = digest(canonical_session_context(context))`;
 - equality is exact on the canonical object; hash mismatch is invalid, never repaired.
 
+### 2.1 Owner-routed registration semantics
+
+- `SessionContextProvider.ensure(session_id)` returns the existing frozen runtime entry when present. If
+  the runtime entry is absent, it calls `increment()` unconditionally, then builds, freezes, and stores the
+  new context. `current()` remains read-only and is never used to decide reuse after restart.
+- The host verifies the context's `session_id` and `profile_id` against the session being registered before
+  forwarding it. A missing/malformed provider or entry forwards no context and disables Step 1 named
+  evidence without changing the request.
+- The plugin exposes an explicit `register_session_context(context)` seam called at session start/resume
+  before observer registration. It performs the runtime compare-and-swap:
+  - absent `session_key` entry: accept the validated context;
+  - same `session_key` and identical canonical core: idempotent no-op;
+  - same `session_key`, matching `session_id`/`profile_id`, and higher generation: replace the runtime entry;
+  - lower generation: `stale_session_context`, fail closed;
+  - same generation with a different core, or any foreign identity at validation/emission: fail closed.
+- `select_context()` and `_emit_shadow_plan()` validate against the registered runtime entry; they never
+  register or mint a context. Callback closures are not a context source.
+- Session end/unload deletes the runtime entry in `finally` and never deletes the durable high-water key.
+  Cross-process staleness remains deferred to the owner/quiescence card.
+
 ## 3. Generation and lifecycle
 
 The host session registry owns generation through a new core-owned `SessionGenerationRepository`:
 
+- `current(profile_id, session_id)` is strictly read-only and returns `None` iff no high-water row exists;
+  otherwise it returns the parsed generation. Malformed ids raise `ValueError` before storage access.
+  Storage errors raise `SessionGenerationStorageError`; malformed/out-of-range rows raise
+  `SessionGenerationCorruptError`; neither error mints or resets a generation. A conditional-update
+  `rowcount != 1` raises `SessionGenerationConflictError` with no retry loop.
 - protocol: `persistence/housekeeping/session_generation.py` with `current(profile_id, session_id)` and
   `increment(profile_id, session_id)`;
 - SQLite adapter: `persistence/sqlite/housekeeping/session_generation.py`, registered as the
@@ -100,8 +126,11 @@ The host session registry owns generation through a new core-owned `SessionGener
   4. require exactly one updated row and return `next`;
   the plugin never calls `StateMetaRepository.set` and the repository is not a generic plugin escape hatch;
 - mint `generation=1` only when no high-water mark exists;
+- `ensure()` reuses a frozen context only while its runtime entry exists; an absent runtime entry always
+  calls `increment()`, including after process restart;
 - persist the increment before observer registration; a crash after commit may leave a gap, never a reuse;
-- re-registration after end, unload, or restart reads the high-water mark and increments it;
+- re-registration after end, unload, or restart increments the durable high-water mark and replaces the
+  runtime entry;
 - reject stale callbacks/writes whose generation differs from the current registry generation;
 - clear only the runtime callback/context entry on session end/unload, including flush-failure paths; never
   delete the `state_meta` high-water key;
@@ -140,15 +169,16 @@ tests run against clean `fec00a87`. The current host checkout is dirty and is no
 
 The handoff must include `ctxvm-host-capability-probe/v1` with exactly `schema`, `probe_id`, `host_build`,
 `contract_version`, `tested_at`, `capability_hash`, `checks`, `request_before_sha256`,
-`request_after_sha256`, and `result`. `capability_object` is the validated `ctxvm-host-capabilities/v1`
-object; `capability_core` is that object without `resolved_at`;
+`request_after_sha256`, and `result`. `capability_object` is a builder input, not an emitted field; it is
+the validated `ctxvm-host-capabilities/v1` object. `capability_core` is that object without `resolved_at`;
 `capability_hash=digest(capability_core)`. `tested_at` is a B.1 timestamp. Request digests are
 `digest_bytes(exact_request_bytes)` and use `sha256:<64 hex>` grammar.
 `checks` contains all eight ids below exactly once, sorted lexicographically by `id`; each entry has exactly
 `id` and `status`, with status `pass` or `fail`. The ids are `select_context_session_id`,
 `hook_timeout_dispatch`, `trace_dir_binding`, `observer_lifecycle`, `structured_status`,
-`experiment_lease`, `older_engine_compatibility`, and `request_neutrality`. All eight checks are mandatory. `result` is `pass` iff every
-check passes and the request digests match. A declared `unsupported` or `unknown` capability passes only when
+`experiment_lease`, `older_engine_compatibility`, and `request_neutrality`. All eight checks are mandatory. `result` is exactly `pass|fail`; it is `pass` iff every
+check passes and the request digests match. A probe that cannot execute is `fail` with the offending checks
+marked `fail`. A declared `unsupported` or `unknown` capability passes only when
 its corresponding fail-closed behavior is proven. `probe_core` is the object without `probe_id` and
 `tested_at`; `probe_id=digest(probe_core)`, so reruns reproduce the same identity. The probe contains no raw
 request or session content.
@@ -199,6 +229,8 @@ For hook-based control-shadow emission, the host must attach the same immutable 
 
 In `context_engine.py` and `live/__init__.py`:
 
+- expose `register_session_context(context)` and call it at session start/resume before observer
+  registration, using the §2.1 runtime CAS; `select_context()` and `_emit_shadow_plan()` never register;
 - accept optional `session_context` on `select_context()` and `_emit_shadow_plan()`;
 - validate schema, hashes, generation, and `session_id` match before use;
 - reject missing, `None`, malformed, stale, or foreign context for Step 1 named state without affecting the
@@ -217,7 +249,8 @@ Add contract tests for:
 2. normalization: NFC canonicalization, 1–256 UTF-8-byte boundary, path/control/whitespace/Unicode/
    surrogate/duplicate-key rejection;
 3. durable generation high-water mark: mint, atomic increment, restart, crash between persist/register,
-   concurrent registration, reuse, stale rejection, and runtime cleanup after flush failure;
+   concurrent registration, runtime-absent `ensure()` increment despite an existing row, registration CAS
+   (absent/equal/higher/lower/conflict/foreign), stale rejection, and runtime cleanup after flush failure;
 4. lease binding: null/non-null consistency, fencing bounds, stale token rejection;
 5. all 16 effective-config values, ordering, null fallback grammar, timeout conversion, and hash stability;
 6. capability matrix: supported/unsupported/unknown and fail-closed evidence behavior;
