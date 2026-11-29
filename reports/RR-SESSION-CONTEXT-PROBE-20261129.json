@@ -1,5 +1,5 @@
 {
- "capability_hash": "sha256:a83f0682237bed1b2a71f8c0b84000ef03735bcfa6d000e86b44db91bfcaed21",
+ "capability_hash": "sha256:f13f82b33b8693fecef858b74e9eb2b792580753a2ff4b3dab340e21002965d7",
  "checks": [
   {
    "id": "experiment_lease",
@@ -35,11 +35,11 @@
   }
  ],
  "contract_version": "1.0.0",
- "host_build": "git:eb0bcb3249a575bf188879760ee6c3ace5f0bec6",
- "probe_id": "sha256:040e5b949d0ea3a78d4129e1a94666c809788a0609631fbf92d619fe3c136a4a",
+ "host_build": "git:58a570080a9d142739e2a6d63273e3e24bba0f2d",
+ "probe_id": "sha256:c66df6da93737f2bfa739aea05ff4b47c6ac68cfa31bc6cc640fae3afb3d7243",
  "request_after_sha256": "sha256:bf538befa2f951092509ad408c9ef51491fc602873411c972b5221fc3cbeb569",
  "request_before_sha256": "sha256:bf538befa2f951092509ad408c9ef51491fc602873411c972b5221fc3cbeb569",
  "result": "pass",
  "schema": "ctxvm-host-capability-probe/v1",
- "tested_at": "2026-11-29T17:23:23.655Z"
+ "tested_at": "2026-11-29T19:07:25.048Z"
 }
