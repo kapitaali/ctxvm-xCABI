@@ -27,6 +27,11 @@ import os
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
+try:  # Step 1 PageKey contract; absent only in standalone copies of this module
+    from live.page_key import page_key_from_wire as _page_key_from_wire
+except Exception:  # pragma: no cover - the plugin package always ships live/
+    _page_key_from_wire = None  # type: ignore[assignment]
+
 Json = Union[None, bool, int, float, str, List["Json"], Dict[str, "Json"]]
 
 ARGS_LIMIT = 120
@@ -206,6 +211,9 @@ class Tracer:
         self._evicted_pending = 0
         self._evicted_by_turn: Dict[int, int] = {}
         self._all_declared: Dict[str, int] = {}  # ref|hash → tokens
+        # Step 1 PageKey: exact immutable identities minted at declaration, keyed by tool call id.
+        # Memory-only; never serialized into the RFC-0 wire trace.
+        self._page_keys: Dict[str, Dict[str, Any]] = {}
         self._pending_meta: List[Dict[str, Any]] = []
         # W8 D12 (RR-W2B1 §6): provider receipts ride `providerUsage` as the raw
         # fact; cacheEstimate stays the page-table estimate and providerReported
@@ -333,8 +341,21 @@ class Tracer:
         latency_ms = declare_latency_ms(input.get("latencyMs"))
         tool_effect = tool_effect_of(input.get("toolEffect"))
 
+        call_id = input.get("call_id") or input.get("tool_call_id")
+        call_id = call_id if isinstance(call_id, str) and call_id else None
+
+        def _mint(ref_value: str, hash_value: str) -> Optional[Dict[str, Any]]:
+            # A PageKey is minted from the exact declared identity, never from tokens or history.
+            if _page_key_from_wire is None:
+                return None
+            try:
+                return _page_key_from_wire(ref_value, hash_value).as_dict()
+            except Exception:
+                return None
+
         existing = self._declared.get(ref)
         if existing is None:
+            page_key = _mint(ref, hash_val)
             page: Dict[str, Any] = {
                 "logicalRef": ref,
                 "contentHash": hash_val,
@@ -343,28 +364,42 @@ class Tracer:
                 "revealed": False,
                 "revealedAtPrev": False,
                 "identities": identity_tokens(ref),
+                "pageKey": page_key,
             }
             self._declared[ref] = page
             self._all_declared[f"{ref}|{hash_val}"] = tokens
+            if call_id is not None and page_key is not None:
+                self._page_keys[call_id] = page_key
             self._declare_page(ref, hash_val, kind, tokens, latency_ms, tool_effect)
             self._pending_recall.discard(ref)
-            return {"logicalRef": ref, "contentHash": hash_val, "tokens": tokens}
+            return {"logicalRef": ref, "contentHash": hash_val, "tokens": tokens,
+                    "pageKey": page_key}
 
         if existing["contentHash"] == hash_val:
             if ref in self._pending_recall:
                 self._pending_recall.discard(ref)
                 self._emit_fault(existing, "tool_recall", None)
+            page_key = existing.get("pageKey") or _mint(ref, existing["contentHash"])
+            existing["pageKey"] = page_key
         else:
+            page_key = _mint(ref, hash_val)
             existing["contentHash"] = hash_val
             existing["tokens"] = tokens
             existing["kind"] = kind
             existing["revealed"] = False
             existing["revealedAtPrev"] = False
+            existing["pageKey"] = page_key
             self._all_declared[f"{ref}|{hash_val}"] = tokens
             self._declare_page(ref, hash_val, kind, tokens, latency_ms, tool_effect)
             self._pending_recall.discard(ref)
-        return {"logicalRef": ref, "contentHash": existing["tokens"] and existing["contentHash"]
-                or hash_val, "tokens": existing["tokens"]}
+        if call_id is not None and page_key is not None:
+            self._page_keys[call_id] = page_key
+        return {"logicalRef": ref, "contentHash": existing["contentHash"],
+                "tokens": existing["tokens"], "pageKey": page_key}
+
+    def page_keys(self) -> Dict[str, Dict[str, Any]]:
+        """A detached copy of the exact call-id → PageKey map for this session (memory-only)."""
+        return {call_id: dict(key) for call_id, key in self._page_keys.items()}
 
     def recall(self, input: Dict[str, Any]) -> None:
         """Mark a pre-execution re-call (tool.execute.before)."""
@@ -823,6 +858,9 @@ class CtxvmPlugin:
             "tool": tool,
             "args": payload.get("args"),
             "content": body,
+            # Step 1 PageKey: the exact tool-call id binds this declaration to the
+            # engine's tool-result page without reconstructing identity from tokens.
+            "call_id": payload.get("tool_call_id") or payload.get("callId"),
             # W15 (§R7): the adapter stamps the registration-time class on the
             # payload; the core carries it verbatim and classifies nothing.
             # Unclassified payloads (creator scripts, older callers) keep the

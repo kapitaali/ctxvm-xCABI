@@ -77,15 +77,17 @@ import threading
 import os
 import re
 from pathlib import Path
-from typing import Any, Callable, Dict, FrozenSet, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Set, Tuple
 
 # Bumped with the adapter's wire behaviour; the host's effective-config hash includes it.
-PLUGIN_VERSION = "0.13.47"
+PLUGIN_VERSION = "0.13.48"
 
 try:  # package import (`live.context_engine`)
     from . import session_context as _session_context
+    from . import page_key as _page_key
 except ImportError:  # flat import (the test suite puts `live/` itself on sys.path)
     import session_context as _session_context  # type: ignore[no-redef]
+    import page_key as _page_key  # type: ignore[no-redef]
 
 try:  # host ABC, present inside hermes; absent in the plugin's own test suite
     from agent.context_engine import ContextEngine  # type: ignore
@@ -315,6 +317,8 @@ OBSERVER: Dict[str, Any] = _LEGACY_OBSERVER
 # is the ONE writer (the §2.1 compare-and-swap); selection/emission only validate against it.
 _SESSION_CONTEXTS: Dict[str, Dict[str, Any]] = {}   # session_key -> runtime entry
 _SESSION_INDEX: Dict[str, set] = {}                  # normalized session_id -> {session_key}
+# Exact declared PageKeys by the same session_key, never a process-global "current" map.
+_PAGE_KEYS_BY_SESSION: Dict[str, Dict[str, Any]] = {}  # session_key -> {generation, keys}
 _SESSION_CONTEXTS_LOCK = threading.RLock()
 
 
@@ -434,6 +438,7 @@ def clear_session_context(session_id: Any, profile_id: Any = _PROFILE_UNSET) -> 
         for key in keys:
             if _SESSION_CONTEXTS.pop(key, None) is not None:
                 removed = True
+            _PAGE_KEYS_BY_SESSION.pop(key, None)
         remaining = {key for key in (_SESSION_INDEX.get(sid) or ()) if key in _SESSION_CONTEXTS}
         if remaining:
             _SESSION_INDEX[sid] = remaining
@@ -447,7 +452,37 @@ def clear_all_session_contexts() -> int:
         count = len(_SESSION_CONTEXTS)
         _SESSION_CONTEXTS.clear()
         _SESSION_INDEX.clear()
+        _PAGE_KEYS_BY_SESSION.clear()
         return count
+
+
+def register_page_keys(session_id: Any, context: Any, page_keys: Any) -> bool:
+    """Store exact declared PageKeys for the validated registered session generation.
+
+    The map is keyed by `session_key`, not by a process-global current session, and is usable only
+    while the supplied context still matches the registered core/generation.
+    """
+    valid = validate_session_context(session_id, context)
+    if valid is None:
+        return False
+    keys = _validated_page_keys(page_keys)
+    with _SESSION_CONTEXTS_LOCK:
+        _PAGE_KEYS_BY_SESSION[_entry_key(valid)] = {
+            "generation": valid.generation, "keys": keys}
+    return True
+
+
+def _registered_page_keys(valid_context: Any, override: Any = None) -> Dict[str, Dict[str, Any]]:
+    """Explicit call-site map wins; otherwise use the validated session's registered map."""
+    if override is not None:
+        return _validated_page_keys(override)
+    if valid_context is None:
+        return {}
+    with _SESSION_CONTEXTS_LOCK:
+        entry = _PAGE_KEYS_BY_SESSION.get(_entry_key(valid_context))
+        if entry is None or entry.get("generation") != valid_context.generation:
+            return {}
+        return dict(entry.get("keys") or {})
 
 
 def normalize_session_id(value: Any) -> Optional[str]:
@@ -517,16 +552,48 @@ def _stub_arg_excerpt(raw: Any) -> str:
     return s
 
 
+def _validated_page_keys(page_keys: Any) -> Dict[str, Dict[str, Any]]:
+    """Validate a host-supplied call-id → PageKey map; drop malformed/colliding entries.
+
+    PageKey carries no session field, so partition ownership comes from the host's per-session
+    map and the registered SessionContext at the call site. Derived-id collisions are fail-closed:
+    neither key is carried as named evidence.
+    """
+    if page_keys is None:
+        return {}
+    if not isinstance(page_keys, Mapping):
+        return {}
+    out: Dict[str, Dict[str, Any]] = {}
+    by_derived_id: Dict[str, Dict[str, Any]] = {}
+    for call_id, value in page_keys.items():
+        if not isinstance(call_id, str) or not call_id:
+            continue
+        parsed = _page_key.parse_page_key(value)
+        if parsed is None:
+            continue
+        canonical = parsed.as_dict()
+        derived = _page_key.page_id(canonical)
+        other = by_derived_id.get(derived)
+        if other is not None and other != canonical:
+            for existing_call, existing_key in list(out.items()):
+                if existing_key == other:
+                    out.pop(existing_call, None)
+            continue  # neither colliding key is carried as named evidence
+        by_derived_id[derived] = canonical
+        out[call_id] = canonical
+    return out
+
+
 class _PageUnit:
     """One tool-call → tool-result page in the CURRENT request (pairing is
     1:1 by ``tool_call_id``)."""
 
     __slots__ = ("key", "identity", "id_toks", "tokens",
-                 "result_index", "call_index", "call_id", "content_hash")
+                 "result_index", "call_index", "call_id", "content_hash", "page_key")
 
     def __init__(self, key: str, identity: str, id_toks: FrozenSet[str], tokens: int,
                  result_index: int, call_index: int, call_id: str,
-                 content_hash: str):
+                 content_hash: str, page_key: Optional[Dict[str, Any]] = None):
         self.key = key             # tool name + content rollup
         self.identity = identity   # tool name + argument values (the L4 track)
         self.id_toks = id_toks     # the page's identifier tokens (the L3 surface)
@@ -535,6 +602,7 @@ class _PageUnit:
         self.call_index = call_index
         self.call_id = call_id
         self.content_hash = content_hash  # exact PageId half, never latest-by-ref
+        self.page_key = page_key          # exact declared Step 1 identity, memory-only
 
 
 class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
@@ -703,19 +771,20 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
 
     def _emit_shadow_plan(self, messages: List[Dict[str, Any]], pol: Dict[str, Any],
                           applied: bool, session_id: Any = _UNSET,
-                          session_context: Any = None) -> None:
+                          session_context: Any = None, page_keys: Any = None) -> None:
         """Counterfactual keep-law plan for a CONTROL session. Uses a fresh
         short-lived engine: no live page/pin mutation, no request change. The
         observer receives a shadow payload; the live return stays None."""
         try:
             valid_context = validate_session_context(
                 session_id if isinstance(session_id, str) else None, session_context)
+            exact_keys = _registered_page_keys(valid_context, page_keys)
             budget = pol.get("budget") if isinstance(pol.get("budget"), int) else self._v_budget
             shadow = CtxvmFaultPinEngine(
                 v_budget=budget, protect_first_n=self._protect_first_n,
                 protect_last_n=self._protect_last_n, selection_mode="fresh",
                 stub_dropped="off", shadow_selection=False)
-            units = shadow._classify(messages)
+            units = shadow._classify(messages, exact_keys)
             # Replay the SAME page-state and demand passes as the live engine,
             # on the short-lived clone only. This reproduces second-demand
             # pinning, identity release and reposition state for control profiles.
@@ -738,12 +807,14 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
                 requestUnchanged=True,
                 dropped=[sorted(units[i].id_toks) for i in sorted(dropped) if i in units],
                 droppedPages=[{"ids": sorted(units[i].id_toks), "tokens": units[i].tokens,
-                               "contentHash": units[i].content_hash, "kind": "tool_result"}
+                               "contentHash": units[i].content_hash, "kind": "tool_result",
+                               "pageKey": units[i].page_key}
                               for i in sorted(dropped) if i in units],
                 repositionedPages=[{"ids": sorted(by_key[k].id_toks),
                                     "tokens": by_key[k].tokens,
                                     "contentHash": by_key[k].content_hash,
-                                    "kind": "tool_result"}
+                                    "kind": "tool_result",
+                                    "pageKey": by_key[k].page_key}
                                    for k in sorted(repositioned) if k in by_key],
                 budgetTokens=budget, prefixHash="sha256:" + digest,
                 selectionMode="fresh", policyMode=(pol or {}).get("selectionMode"),
@@ -767,6 +838,7 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
         budget_tokens: int = 0,
         session_id: Any = _UNSET,
         session_context: Any = None,
+        page_keys: Any = None,
     ) -> Optional[List[Dict[str, Any]]]:
         """Per-request resident-set replacement (§3.3 item 2). Returns None to
         leave the request byte-identical; the returned list is request-only.
@@ -814,6 +886,7 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
         # session. `select_context` validates and never registers (owner-routed §2.1).
         valid_context = validate_session_context(
             session_id if isinstance(session_id, str) else None, session_context)
+        exact_keys = _registered_page_keys(valid_context, page_keys)
         if pol is not None:
             _home = pol.get("home") or ""
             _real_home = bool(_home) and __import__("os").path.isdir(_home)
@@ -879,7 +952,7 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
         ACTIVATIONS["firstTs"] = ACTIVATIONS["firstTs"] or _now
         ACTIVATIONS["lastTs"] = _now
 
-        units = self._classify(request_messages)
+        units = self._classify(request_messages, exact_keys)
         self._update_page_state(units)
         self._credit_demand(request_messages)
 
@@ -946,12 +1019,14 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
                                       droppedPages=[{"ids": sorted(units[i].id_toks),
                                                      "tokens": units[i].tokens,
                                                      "contentHash": units[i].content_hash,
-                                                     "kind": "tool_result"}
+                                                     "kind": "tool_result",
+                                                     "pageKey": units[i].page_key}
                                                     for i in sorted(dropped) if i in units],
                                       repositionedPages=[{"ids": sorted(by_key[k].id_toks),
                                                           "tokens": by_key[k].tokens,
                                                           "contentHash": by_key[k].content_hash,
-                                                          "kind": "tool_result"}
+                                                          "kind": "tool_result",
+                                                          "pageKey": by_key[k].page_key}
                                                          for k in sorted(repositioned) if k in by_key],
                                       # page.evict rows: exact stub text from the assembly, with the
                                       # producing page's identity tokens for the tracer's refs join.
@@ -1061,7 +1136,8 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
                     "droppedCount": len(dropped),
                     "callIndex": len(CALL_LOG) - 1,
                     "removed": [
-                        {"tokens": units[i].tokens, "ids": sorted(units[i].id_toks)[:6]}
+                        {"tokens": units[i].tokens, "ids": sorted(units[i].id_toks)[:6],
+                         "pageKey": units[i].page_key}
                         for i in sorted(dropped) if i in units
                     ],
                     # Per-CALL sizes, because a turn has two requests and a turn-level series cannot
@@ -1076,9 +1152,11 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
 
     # ---- pass 1: pairing --------------------------------------------------------
 
-    def _classify(self, messages: List[Dict[str, Any]]) -> Dict[int, _PageUnit]:
+    def _classify(self, messages: List[Dict[str, Any]],
+                  page_keys: Any = None) -> Dict[int, _PageUnit]:
         """Pair tool results with their producing calls in THIS request:
-        result message index → _PageUnit."""
+        result message index → _PageUnit. Exact declared PageKeys are attached by call id."""
+        keys = _validated_page_keys(page_keys)
         units: Dict[int, _PageUnit] = {}
         pending: Dict[str, Tuple[int, str, FrozenSet[str]]] = {}
         for i, m in enumerate(messages):
@@ -1103,7 +1181,7 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
                 identity = "{0}[{1}]".format(tool_name, ",".join(sorted(arg_toks)))
                 units[i] = _PageUnit(key, identity, arg_toks, _tokens_for(m),
                                      i, call_index, m["tool_call_id"],
-                                     _content_hash(text))
+                                     _content_hash(text), keys.get(m["tool_call_id"]))
         return units
 
     # ---- pass 2: page table -----------------------------------------------------

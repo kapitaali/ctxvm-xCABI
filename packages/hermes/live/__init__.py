@@ -96,7 +96,7 @@ from uc3_planner import UC3Planner
 
 # Bumped whenever the adapter's wire behaviour changes. Written into every
 # .meta.json so a stale in-process copy is identifiable from its output alone.
-PLUGIN_VERSION = "0.13.47"
+PLUGIN_VERSION = "0.13.48"
 
 
 def _context_engine_module():
@@ -1789,6 +1789,17 @@ def register(ctx) -> None:
         if vm is not None:
             vm.on_post_tool_call(kwargs)
             _maybe_write_through(vm, stats)
+            # Step 1 PageKey: hand the exact call-id map to the registered session generation.
+            # post_tool_call hooks do not carry session_context, so use the registered context.
+            try:
+                keys = vm.page_keys()
+                if keys:
+                    module = _context_engine_module()
+                    sid = kwargs.get("session_id", "") or ""
+                    context = kwargs.get("session_context") or module.current_session_context(sid)
+                    module.register_page_keys(sid, context, keys)
+            except Exception as _exc:  # noqa: BLE001 - evidence identity must never break a tool
+                _swallow("page_key_register", _exc)
         elif TRACE_FEATURE in features:
             stats["skipped_untraced"] += 1
         for uc in _enabled_stubs(features):

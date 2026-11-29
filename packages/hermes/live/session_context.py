@@ -8,8 +8,8 @@ a total function over its arguments, and every rejection is a `None` (parse) or 
 Canonical form is addendum B.1: UTF-8, keys sorted by code point, minimal separators, no trailing
 LF, integers only. `digest(value) = "sha256:" + sha256(canonical_json_bytes(value))`.
 
-Step 1 scope: no PageKey, canonical store, AttemptBundle, receipt, admission, verifier or lease
-authority lives here.
+Step 1 scope: no canonical store, AttemptBundle, receipt, admission, verifier or lease authority lives
+here; PageKey identity is in `page_key.py`.
 """
 
 from __future__ import annotations
