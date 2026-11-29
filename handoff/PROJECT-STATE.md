@@ -1,4 +1,4 @@
-# State (updated 2026-11-28; collector lock hardened, batch concurrent, D17 held)
+# State (updated 2026-11-29; observer review blocked, collector lock hardened, D17 held)
 
 ## Goal
 Make xCABI an adoptable open trace standard (08.1-UPDATE-PROMPT.md §1). Priority: real data > identical traces > falsifiable metrics > packaging.
@@ -13,12 +13,12 @@ Make xCABI an adoptable open trace standard (08.1-UPDATE-PROMPT.md §1). Priorit
 2. H12 NEGATIVE, mode engaged: no hold on read-once sweep; mid-prefix hole defeats cache (`RR-H12RESULT-20261119`).
 ## In progress (one item: what, blocker, next command)
 - Research lane: P13/P14 (`e10d249`), Part III + §9.2 fix (`d10c325`, `99f62f9`), `datamining/` tracked (`97cf743`), E1 LANDED (`a1bd004`), `fixture-bank/` v2 (2-hop, 442/442) + parked E0/E2 notes LANDED & VERIFIED (`e8149b5`, `RR-E0ENRICH-VERIFY`; E0/E2 $0).
-- Hermes lane: shadow batch UNDERPOWERED (18 attempts / 7 valid / 2 informative); frozen counts admissible with concurrency caveat. Shadow-keyed preflight lock LANDED (`RR-SHADOW-COLLECTOR-LOCK-HARDEN`).
+- Hermes lane: observer routing 0.13.38 NOT ACCEPTED: default host hook timeout loses the binding before real `select_context`; stale fallback, diagnostic leak, and missing regressions remain (`RR-SHADOW-OBSERVER-REVIEW`). Collector lock stays hardened.
 
 - **dsh lane (W22):** passive + active stub LANDED in ctxvm/open-dsh (`c623936`, `2eb8b4c`); mirror default, active opt-in. Adapter 35 pass + 1 skip; local mock + real Nous receipts clean (`RR-ACTIVESTUB-REVIEW`).
 - Gateway: pid 3930 holds 0.13.37; nine fresh `w8-shadow` sessions passed trace/schema/checker/replay gates.
 ## Next three (ordered, one line each)
-1. Shadow collector lock HARDENED: shadow-file key, before preflight, direct-entry guard. Next: owner ruling on per-session observer fix; new batch needs lock + freeze + preflight.
+1. Observer fix BLOCKED: fix2 routed for host `session_id=`, fail-closed identity, sanitized diagnostics, and regressions (`RR-SHADOW-OBSERVER-REVIEW`). No sync or new batch. Collector lock remains hardened.
 2. E0 double negative PUBLISHED; E2 FAIL 2/5 CLOSED, HELD $0 — retry = new ruling. W8 parked.
 3. G3 prereg, D17 publication, D19/P11/H19 owner-gated; page.evict/stub wire landed.
 
