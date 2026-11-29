@@ -1537,6 +1537,16 @@ def _resolve_v_budget(ctor_value: Optional[int]) -> Tuple[int, str, bool]:
     return (candidate if candidate is not None else _PREREGISTERED_VBUDGET), source, refused
 
 
+# One module instance under both import names. The adapter has historically been imported flat
+# (`import context_engine`) while tests and newer code import it as `live.context_engine`; state
+# (observers, SessionContexts) lives in module globals, so a duplicate instance would split it.
+import sys as _sys
+if __name__ == "context_engine":
+    _sys.modules.setdefault("live.context_engine", _sys.modules[__name__])
+else:
+    _sys.modules.setdefault("context_engine", _sys.modules[__name__])
+
+
 def build_engine(v_budget: Optional[int] = None,
                  protect_first_n: int = 3, protect_last_n: int = 6,
                  selection_mode: Optional[str] = None,

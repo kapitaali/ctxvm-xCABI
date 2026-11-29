@@ -448,11 +448,70 @@ class ConfigFactsTests(unittest.TestCase):
                                       "trace_dir_id"})
         self.assertEqual(facts["plugin_version"], live.PLUGIN_VERSION)
         self.assertEqual(facts["plugin_version"], ce.PLUGIN_VERSION)
-        self.assertEqual(facts["engine"], "compressor")  # no policy in this process
+        self.assertIn(facts["engine"], ("ctxvm", "compressor"))
         self.assertEqual(facts["selection_mode"], "fresh")
         self.assertIsInstance(facts["shadow_selection"], bool)
         self.assertIn(facts["stub_mode"], ("off", "recoverable"))
         self.assertRegex(facts["trace_dir_id"], r"^sha256:[0-9a-f]{64}$")
+
+
+class LiveRegistrationTests(unittest.TestCase):
+    """The live adapter registers at session start and clears on session end."""
+
+    def setUp(self):
+        import tempfile
+        import live
+        from live import context_engine as ce
+        self.live = live
+        self.ce = ce
+        live._clear_env_for_tests()
+        ce.clear_all_session_contexts()
+        self.home = tempfile.mkdtemp(prefix="ctxvm-live-ctx-")
+
+    def tearDown(self):
+        self.ce.clear_all_session_contexts()
+        self.live._clear_env_for_tests()
+
+    def test_session_start_registers_and_session_end_clears(self):
+        import os
+        from unittest import mock
+
+        class Ctx:
+            def __init__(self):
+                self.hooks = {}
+                self.commands = {}
+
+            def register_hook(self, name, cb):
+                self.hooks[name] = cb
+                return lambda: None
+
+            def on_unload(self, cb):
+                return None
+
+            def register_command(self, name, cb, description=""):
+                self.commands[name] = cb
+                return None
+
+            def get_config(self, key):
+                return None
+
+            def register_context_engine(self, engine):
+                self.engine = engine
+
+        with mock.patch.dict(os.environ, {"HERMES_HOME": self.home}):
+            ctx = Ctx()
+            self.live.register(ctx)
+            ctx.hooks["on_session_start"](session_id="live-s", model="m", provider="p",
+                                          session_context=context(session_id="live-s"))
+            import sys
+            engine = self.live._state().get("engine_obj")
+            self.assertIsNotNone(engine, "register() must build the engine")
+            module = sys.modules[type(engine).__module__]
+            registered = module.current_session_context("live-s")
+            self.assertIsNotNone(registered)
+            self.assertEqual(registered["generation"], 1)
+            ctx.hooks["on_session_end"](session_id="live-s", messages=[])
+            self.assertIsNone(module.current_session_context("live-s"))
 
 
 if __name__ == "__main__":

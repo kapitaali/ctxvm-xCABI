@@ -72,8 +72,8 @@ same `probe_id` with a different `tested_at`.
 
 | check | result |
 |---|---|
-| `pytest packages/hermes/test/test_session_context.py -q` | 37 passed |
-| `pytest packages/hermes -q` | 323 passed, 15 subtests |
+| `pytest packages/hermes/test/test_session_context.py -q` | 38 passed |
+| `pytest packages/hermes -q` | 324 passed, 15 subtests |
 | host `test_session_context.py` | 18 passed |
 | host boundary + select-context suites | 26 passed (31 with session context) |
 | `bash tools/run-ci.sh` | ALL GATES GREEN |

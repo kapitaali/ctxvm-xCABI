@@ -98,6 +98,25 @@ from uc3_planner import UC3Planner
 # .meta.json so a stale in-process copy is identifiable from its output alone.
 PLUGIN_VERSION = "0.13.42"
 
+
+def _context_engine_module():
+    """The `context_engine` module instance this adapter shares state with.
+
+    The plugin loads as either a package (`live`) or a flat module path; both work, but state
+    (observers, SessionContexts) lives in module globals, so every call site must reach the SAME
+    instance the engine was built from.
+    """
+    engine = _state().get("engine_obj") if callable(globals().get("_state")) else None
+    if engine is not None:
+        module = sys.modules.get(type(engine).__module__)
+        if module is not None:
+            return module
+    try:
+        from . import context_engine as module
+    except ImportError:
+        import context_engine as module
+    return module
+
 # --- KIT-1 sidecar + witness canonicalization (09-plugin-parity.md §3, §5) ----
 # Both flush paths build .meta.json through _canon_meta so the harnesses emit
 # identical sidecar SHAPES (packages/opencode/live/ctxvm.ts is the GO mirror).
@@ -1700,8 +1719,7 @@ def register(ctx) -> None:
         _raw_context = kwargs.get("session_context")
         if _raw_context is not None:
             try:
-                from context_engine import register_session_context
-                register_session_context(_raw_context)
+                _context_engine_module().register_session_context(_raw_context)
             except Exception as _exc:  # noqa: BLE001 - registration must never break a session
                 _swallow("session_context_register", _exc)
         features = _features()
@@ -1934,8 +1952,7 @@ def register(ctx) -> None:
                     _swallow("clear_observer", _exc)
             if _sid:
                 try:
-                    from context_engine import clear_session_context
-                    clear_session_context(_sid)
+                    _context_engine_module().clear_session_context(_sid)
                 except Exception as _exc:  # noqa: BLE001 - cleanup must never break a turn
                     _swallow("clear_session_context", _exc)
         for uc in _enabled_stubs(features):
@@ -2561,7 +2578,7 @@ def register(ctx) -> None:
     # registers; a host that refuses the registration must never break the
     # observer duties — the hooks above stay fully functional either way.
     try:
-        from context_engine import build_engine  # live/-sibling, flat import
+        build_engine = _context_engine_module().build_engine  # one module instance, package or flat
         # No budget at registration: one gateway serves every profile, so a snapshot taken here is
         # the wrong arm for all but one session. The engine resolves it per call (profile_policy).
         _v_budget_at_load, _budget_source_at_load = _budget_from_settings(ctx)
@@ -2596,8 +2613,7 @@ def register(ctx) -> None:
                 except Exception as _exc:  # noqa: BLE001 - unload must not raise
                     _swallow("clear_all_observers", _exc)
             try:
-                from context_engine import clear_all_session_contexts
-                clear_all_session_contexts()
+                _context_engine_module().clear_all_session_contexts()
             except Exception as _exc:  # noqa: BLE001 - unload must not raise
                 _swallow("clear_all_session_contexts", _exc)
 
