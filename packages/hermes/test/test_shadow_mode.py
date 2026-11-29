@@ -542,6 +542,48 @@ class ShadowObserverRoutingTests(unittest.TestCase):
                 ce.reset_session(token)
         self.assertEqual(a, [])
 
+    def test_foreign_payload_through_the_wrong_tracer_writes_nothing(self):
+        home_b = Path(tempfile.mkdtemp(prefix="ctxvm-foreign-b-"))
+        traces = Path(tempfile.mkdtemp(prefix="ctxvm-foreign-traces-"))
+        st = live._state()
+        st.setdefault("policy_by_session", {})["sid-b"] = {"home": str(home_b)}
+        tr_a = Tracer(TraceInit(agent_id="a", model="m", provider="p", budget_tokens=1000))
+        tr_a.page({"tool": "read_file", "args": {"path": "a.md"}, "content": "A body"})
+        ref = 'tool:read_file({"path":"a.md"})'
+        payload = {"shadowSelection": True, "budgetTokens": 1000,
+                   "droppedPages": [{"ids": ["a.md"], "tokens": 10,
+                                     "contentHash": tr_a._declared[ref]["contentHash"],
+                                     "kind": "tool_result"}]}
+        tr_b = Tracer(TraceInit(agent_id="b", model="m", provider="p", budget_tokens=1000))
+        try:
+            with mock.patch.dict(os.environ, {"CTXVM_TRACE_DIR": str(traces)}):
+                live._write_shadow_record("sid-b", payload, tr_b, session_match=False)
+        finally:
+            st["policy_by_session"].pop("sid-b", None)
+        self.assertFalse((home_b / "ctxvm-shadow" / "selection.jsonl").exists())
+        self.assertEqual(st["shadowWriteFailuresBySession"]["sid-b"], 1)
+        log = (traces / "_swallowed.log").read_text()
+        self.assertIn("shadow_page_unresolved", log)
+        self.assertIn("reason=no_ref", log)
+        self.assertIn("session_match=false", log)
+        self.assertNotIn("a.md", log)
+
+    def test_bound_session_leaves_the_request_byte_identical(self):
+        a = []
+        self.engine.set_observer("sid-a", lambda p: None, a.append)
+        tx = _tx()
+        before = json.dumps(tx, sort_keys=True)
+        with mock.patch.object(ce, "_POLICY_MOD",
+                               types.SimpleNamespace(policy=lambda: dict(self.pol))):
+            token = ce.bind_session("sid-a")
+            try:
+                out = self.engine.select_context(list(tx))
+            finally:
+                ce.reset_session(token)
+        self.assertIsNone(out)
+        self.assertEqual(json.dumps(tx, sort_keys=True), before)
+        self.assertEqual(len(a), 1)
+
     def test_mismatch_diagnostic_hashes_ids_and_writes_no_raw_id(self):
         traces = Path(tempfile.mkdtemp(prefix="ctxvm-route-traces-"))
         with mock.patch.dict(os.environ, {"CTXVM_TRACE_DIR": str(traces)}):
