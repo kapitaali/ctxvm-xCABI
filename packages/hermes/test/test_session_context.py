@@ -165,6 +165,30 @@ class SessionContextValueTests(unittest.TestCase):
         with self.assertRaises(sc.SessionContextError):
             sc.canonical_json_bytes({1: "a"})
 
+    def test_canonical_json_rejects_nested_floats_and_non_string_keys(self):
+        for value in ({"a": [1.5]}, {"a": [{1: "x"}]}, [{"a": [1.0]}], {"a": {"b": [float("nan")]}}):
+            with self.assertRaises(sc.SessionContextError):
+                sc.canonical_json_bytes(value)
+
+    def test_duplicate_keys_are_rejected_at_the_parse_boundary(self):
+        with self.assertRaises(sc.SessionContextError):
+            sc.load_json_strict('{"a":1,"a":2}')
+        with self.assertRaises(sc.SessionContextError):
+            sc.load_json_strict('{"a":{"b":1,"b":2}}')
+        self.assertIsNone(sc.parse_session_context('{"a":1,"a":2}'))
+        duplicate = ('{"schema":"ctxvm-session-context/v1","schema":"ctxvm-session-context/v1",'
+                     '"session_id":"s","profile_id":"p","run_id":null,"generation":1,'
+                     '"fencing_token":null,"effective_config_hash":"sha256:' + "0" * 64 + '"}')
+        self.assertIsNone(sc.parse_session_context(duplicate))
+
+    def test_timestamps_are_real_calendar_times(self):
+        for bad in ("2026-99-99T99:99:99.999Z", "2026-02-30T00:00:00.000Z",
+                    "2026-11-29T24:00:00.000Z", "2026-11-29T12:60:00.000Z",
+                    "2026-11-29T12:00:00Z"):
+            self.assertFalse(sc.valid_timestamp(bad), bad)
+            self.assertIsNone(sc.parse_host_capabilities(capability(resolved_at=bad)), bad)
+        self.assertTrue(sc.valid_timestamp("2026-02-28T23:59:59.999Z"))
+
     def test_session_key_and_context_hash_vectors(self):
         parsed = sc.parse_session_context(context())
         self.assertEqual(sc.session_key(parsed),
@@ -267,16 +291,30 @@ class CapabilityAndProbeTests(unittest.TestCase):
         self.assertEqual(first["probe_id"], second["probe_id"])
         self.assertEqual(first["request_before_sha256"], first["request_after_sha256"])
         self.assertEqual(first["capability_hash"], sc.capability_hash(capability()))
-        self.assertIsNotNone(sc.parse_capability_probe(first))
+        self.assertIsNotNone(sc.parse_capability_probe(first, capability()))
 
     def test_probe_fails_on_request_mutation_or_a_failed_check(self):
         mutated = sc.build_capability_probe(capability(), checks(), b"REQUEST", b"REQUEST-X",
                                             "2026-11-29T12:00:01.000Z")
         self.assertEqual(mutated["result"], "fail")
-        self.assertIsNotNone(sc.parse_capability_probe(mutated))
+        self.assertIsNotNone(sc.parse_capability_probe(mutated, capability()))
         failed = sc.build_capability_probe(capability(), checks("fail"), b"R", b"R",
                                            "2026-11-29T12:00:01.000Z")
         self.assertEqual(failed["result"], "fail")
+
+    def test_forged_capability_hash_with_recomputed_probe_id_is_rejected(self):
+        probe = sc.build_capability_probe(capability(), checks(), b"R", b"R",
+                                          "2026-11-29T12:00:01.000Z")
+        forged = dict(probe)
+        forged["capability_hash"] = "sha256:" + "9" * 64
+        core = dict(forged)
+        core.pop("probe_id")
+        core.pop("tested_at")
+        forged["probe_id"] = sc.digest(core)
+        self.assertIsNone(sc.parse_capability_probe(forged, capability()))
+        # The validator refuses to run without a trusted capability object.
+        self.assertIsNone(sc.parse_capability_probe(probe))
+        self.assertIsNotNone(sc.parse_capability_probe(probe, capability()))
 
     def test_probe_checks_are_mandatory_and_sorted(self):
         probe = sc.build_capability_probe(capability(), list(reversed(checks())), b"R", b"R",
@@ -296,9 +334,10 @@ class CapabilityAndProbeTests(unittest.TestCase):
                            ("checks", [])):
             tampered = dict(probe)
             tampered[key] = value
-            self.assertIsNone(sc.parse_capability_probe(tampered), key)
-        self.assertIsNone(sc.parse_capability_probe({**probe, "extra": 1}))
-        self.assertIsNone(sc.parse_capability_probe(json.loads(json.dumps({**probe, "result": "fail"}))))
+            self.assertIsNone(sc.parse_capability_probe(tampered, capability()), key)
+        self.assertIsNone(sc.parse_capability_probe({**probe, "extra": 1}, capability()))
+        self.assertIsNone(sc.parse_capability_probe(
+            json.loads(json.dumps({**probe, "result": "fail"})), capability()))
 
 
 class RuntimeRegistryTests(unittest.TestCase):
@@ -425,6 +464,45 @@ class RuntimeRegistryTests(unittest.TestCase):
         self.assertTrue(self.ce.clear_session_context("sess-1"))
         self.assertIsNone(self.ce.current_session_context("sess-1"))
         self.assertFalse(self.ce.clear_session_context("sess-1"))
+
+
+    def test_cross_profile_same_session_id_is_partitioned(self):
+        self.assertEqual(self.ce.register_session_context(self.ctx(profile_id="profile-a")),
+                         "registered")
+        self.assertEqual(self.ce.register_session_context(self.ctx(profile_id="profile-b")),
+                         "registered")
+        self.assertIsNotNone(self.ce.current_session_context("sess-1", "profile-a"))
+        self.assertIsNotNone(self.ce.current_session_context("sess-1", "profile-b"))
+        self.assertIsNone(self.ce.current_session_context("sess-1"), "ambiguous without a profile")
+        self.assertTrue(self.ce.clear_session_context("sess-1", "profile-a"))
+        self.assertIsNone(self.ce.current_session_context("sess-1", "profile-a"))
+        self.assertIsNotNone(self.ce.current_session_context("sess-1", "profile-b"))
+
+    def test_registration_is_atomic_under_forced_concurrency(self):
+        import threading
+        for _ in range(200):
+            self.ce.clear_all_session_contexts()
+            barrier = threading.Barrier(2)
+            results = []
+            errors = []
+
+            def worker(generation):
+                barrier.wait()
+                try:
+                    results.append(self.ce.register_session_context(
+                        self.ctx(generation=generation)))
+                except Exception as exc:  # noqa: BLE001 - recorded, asserted below
+                    errors.append(getattr(exc, "reason", None) or type(exc).__name__)
+
+            threads = [threading.Thread(target=worker, args=(g,)) for g in (1, 2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            self.assertEqual(results.count("registered"), 1, (results, errors))
+            self.assertTrue(set(errors) <= {"stale_session_context"}, (results, errors))
+            self.assertTrue(set(results) <= {"registered", "replaced"}, (results, errors))
+            self.assertEqual(self.ce.current_session_context("sess-1")["generation"], 2)
 
 
 def _messages():

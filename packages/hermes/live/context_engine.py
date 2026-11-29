@@ -73,13 +73,14 @@ import copy
 import hashlib
 import inspect
 import json
+import threading
 import os
 import re
 from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, List, Optional, Set, Tuple
 
 # Bumped with the adapter's wire behaviour; the host's effective-config hash includes it.
-PLUGIN_VERSION = "0.13.42"
+PLUGIN_VERSION = "0.13.43"
 
 try:  # package import (`live.context_engine`)
     from . import session_context as _session_context
@@ -312,7 +313,9 @@ _LEGACY_OBSERVER: Dict[str, Any] = {"cb": None, "plan": None}
 OBSERVER: Dict[str, Any] = _LEGACY_OBSERVER
 # `ctxvm-session-context/v1` registrations, keyed by normalized session id. `register_session_context`
 # is the ONE writer (the §2.1 compare-and-swap); selection/emission only validate against it.
-_SESSION_CONTEXTS: Dict[str, Dict[str, Any]] = {}
+_SESSION_CONTEXTS: Dict[str, Dict[str, Any]] = {}   # session_key -> runtime entry
+_SESSION_INDEX: Dict[str, set] = {}                  # normalized session_id -> {session_key}
+_SESSION_CONTEXTS_LOCK = threading.RLock()
 
 
 class SessionContextRejected(ValueError):
@@ -323,40 +326,58 @@ class SessionContextRejected(ValueError):
         self.reason = reason
 
 
-def register_session_context(context: Any) -> str:
-    """Register a validated `ctxvm-session-context/v1` for its session (idempotent CAS).
+def _entry_key(parsed: Any) -> str:
+    return _session_context.session_key_for(parsed.profile_id, parsed.session_id)
 
-    Returns ``registered``, ``replaced`` or ``idempotent``; raises `SessionContextRejected` for a
-    malformed context, a foreign identity, a stale generation or a same-generation conflict. The
-    durable generation high-water mark belongs to the host; this registry is runtime-only.
+
+def register_session_context(context: Any) -> str:
+    """Register a validated `ctxvm-session-context/v1` for its session (atomic idempotent CAS).
+
+    The registry is partitioned by `session_key = digest({profile_id, session_id})`, so two profiles
+    with the same raw session id never collide. Returns ``registered``, ``replaced`` or
+    ``idempotent``; raises `SessionContextRejected` for a malformed context, a foreign identity, a
+    stale generation or a same-generation conflict. The durable high-water mark belongs to the host.
     """
     parsed = _session_context.parse_session_context(context)
     if parsed is None:
         raise SessionContextRejected("malformed_session_context")
+    key = _entry_key(parsed)
     core = _session_context.canonical_json_bytes(parsed.as_dict())
-    entry = _SESSION_CONTEXTS.get(parsed.session_id)
-    if entry is None:
-        _SESSION_CONTEXTS[parsed.session_id] = {"context": parsed, "core": core,
-                                                "generation": parsed.generation}
-        return "registered"
-    if entry["core"] == core:
-        return "idempotent"
-    if (entry["context"].session_id != parsed.session_id
-            or entry["context"].profile_id != parsed.profile_id):
-        raise SessionContextRejected("foreign_session_context")
-    if parsed.generation < entry["generation"]:
-        raise SessionContextRejected("stale_session_context")
-    if parsed.generation == entry["generation"]:
-        raise SessionContextRejected("session_context_conflict")
-    _SESSION_CONTEXTS[parsed.session_id] = {"context": parsed, "core": core,
-                                            "generation": parsed.generation}
-    return "replaced"
+    with _SESSION_CONTEXTS_LOCK:
+        entry = _SESSION_CONTEXTS.get(key)
+        if entry is None:
+            _SESSION_CONTEXTS[key] = {"context": parsed, "core": core,
+                                      "generation": parsed.generation}
+            _SESSION_INDEX.setdefault(parsed.session_id, set()).add(key)
+            return "registered"
+        if entry["core"] == core:
+            return "idempotent"
+        if (entry["context"].session_id != parsed.session_id
+                or entry["context"].profile_id != parsed.profile_id):
+            raise SessionContextRejected("foreign_session_context")
+        if parsed.generation < entry["generation"]:
+            raise SessionContextRejected("stale_session_context")
+        if parsed.generation == entry["generation"]:
+            raise SessionContextRejected("session_context_conflict")
+        _SESSION_CONTEXTS[key] = {"context": parsed, "core": core,
+                                  "generation": parsed.generation}
+        return "replaced"
 
 
-def current_session_context(session_id: Any) -> Optional[Any]:
+def current_session_context(session_id: Any, profile_id: Any = None) -> Optional[Any]:
+    """The registered context for a session; with no profile, only when exactly one matches."""
     sid = normalize_session_id(session_id)
-    entry = _SESSION_CONTEXTS.get(sid) if sid is not None else None
-    return dict(entry["context"].as_dict()) if entry is not None else None
+    if sid is None:
+        return None
+    with _SESSION_CONTEXTS_LOCK:
+        if profile_id is not None:
+            keys = {_session_context.session_key_for(profile_id, sid)} if isinstance(profile_id, str) else set()
+        else:
+            keys = set(_SESSION_INDEX.get(sid) or ())
+        if len(keys) != 1:
+            return None
+        entry = _SESSION_CONTEXTS.get(next(iter(keys)))
+        return dict(entry["context"].as_dict()) if entry is not None else None
 
 
 def validate_session_context(session_id: Any, context: Any) -> Optional[Any]:
@@ -367,21 +388,43 @@ def validate_session_context(session_id: Any, context: Any) -> Optional[Any]:
     parsed = _session_context.parse_session_context(context)
     if parsed is None or parsed.session_id != sid:
         return None
-    entry = _SESSION_CONTEXTS.get(sid)
-    if entry is None or entry["core"] != _session_context.canonical_json_bytes(parsed.as_dict()):
-        return None
+    key = _entry_key(parsed)
+    core = _session_context.canonical_json_bytes(parsed.as_dict())
+    with _SESSION_CONTEXTS_LOCK:
+        entry = _SESSION_CONTEXTS.get(key)
+        if entry is None or entry["core"] != core:
+            return None
     return parsed
 
 
-def clear_session_context(session_id: Any) -> bool:
+def clear_session_context(session_id: Any, profile_id: Any = None) -> bool:
+    """Drop runtime entries for a session (one profile when named). Never touches durable state."""
     sid = normalize_session_id(session_id)
-    return _SESSION_CONTEXTS.pop(sid, None) is not None if sid is not None else False
+    if sid is None:
+        return False
+    with _SESSION_CONTEXTS_LOCK:
+        if isinstance(profile_id, str):
+            keys = {_session_context.session_key_for(profile_id, sid)}
+        else:
+            keys = set(_SESSION_INDEX.get(sid) or ())
+        removed = False
+        for key in keys:
+            if _SESSION_CONTEXTS.pop(key, None) is not None:
+                removed = True
+        remaining = {key for key in (_SESSION_INDEX.get(sid) or ()) if key in _SESSION_CONTEXTS}
+        if remaining:
+            _SESSION_INDEX[sid] = remaining
+        else:
+            _SESSION_INDEX.pop(sid, None)
+        return removed
 
 
 def clear_all_session_contexts() -> int:
-    count = len(_SESSION_CONTEXTS)
-    _SESSION_CONTEXTS.clear()
-    return count
+    with _SESSION_CONTEXTS_LOCK:
+        count = len(_SESSION_CONTEXTS)
+        _SESSION_CONTEXTS.clear()
+        _SESSION_INDEX.clear()
+        return count
 
 
 def normalize_session_id(value: Any) -> Optional[str]:

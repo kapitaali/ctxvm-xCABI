@@ -96,7 +96,7 @@ from uc3_planner import UC3Planner
 
 # Bumped whenever the adapter's wire behaviour changes. Written into every
 # .meta.json so a stale in-process copy is identifiable from its output alone.
-PLUGIN_VERSION = "0.13.42"
+PLUGIN_VERSION = "0.13.43"
 
 
 def _context_engine_module():
@@ -1952,7 +1952,10 @@ def register(ctx) -> None:
                     _swallow("clear_observer", _exc)
             if _sid:
                 try:
-                    _context_engine_module().clear_session_context(_sid)
+                    _payload_context = kwargs.get("session_context")
+                    _profile = (_payload_context.get("profile_id")
+                                if isinstance(_payload_context, dict) else None)
+                    _context_engine_module().clear_session_context(_sid, profile_id=_profile)
                 except Exception as _exc:  # noqa: BLE001 - cleanup must never break a turn
                     _swallow("clear_session_context", _exc)
         for uc in _enabled_stubs(features):

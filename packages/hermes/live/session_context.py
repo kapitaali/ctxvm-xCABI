@@ -36,12 +36,15 @@ __all__ = [
     "SessionContext",
     "SessionContextError",
     "canonical_json_bytes",
+    "load_json_strict",
+    "valid_timestamp",
     "digest",
     "digest_bytes",
     "normalize_context_id",
     "parse_session_context",
     "canonical_session_context",
     "session_key",
+    "session_key_for",
     "session_context_hash",
     "validate_generation",
     "parse_host_capabilities",
@@ -112,6 +115,17 @@ _SEMVER_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 _TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
 
 
+def valid_timestamp(value: Any) -> bool:
+    """RFC 3339 UTC millisecond form with a real calendar date and clock time."""
+    if not isinstance(value, str) or not _TIMESTAMP_RE.match(value):
+        return False
+    try:
+        datetime.strptime(value, "%Y-%m-%dT%H:%M:%S.%fZ")
+    except ValueError:
+        return False
+    return True
+
+
 class SessionContextError(ValueError):
     """A contract violation with a finite, content-free reason code."""
 
@@ -143,20 +157,47 @@ class SessionContext:
         }
 
 
-def _reject_float(value: Any) -> None:
+def _validate_json_value(value: Any) -> None:
+    """Total B.1 value check: no floats anywhere, string keys at every depth."""
     if isinstance(value, float):
         raise SessionContextError("float_not_allowed")
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise SessionContextError("non_string_key")
+            _validate_json_value(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _validate_json_value(item)
+
+
+def _reject_duplicate_keys(pairs: Any) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise SessionContextError("duplicate_key")
+        out[key] = value
+    return out
+
+
+def load_json_strict(text: Any) -> Any:
+    """Parse raw JSON, rejecting duplicate keys and every non-B.1 value. Raises."""
+    if not isinstance(text, str):
+        raise SessionContextError("not_json")
+    try:
+        value = json.loads(text, object_pairs_hook=_reject_duplicate_keys)
+    except SessionContextError:
+        raise
+    except Exception as exc:
+        raise SessionContextError("not_json") from exc
+    _validate_json_value(value)
+    return value
 
 
 def canonical_json_bytes(value: Any) -> bytes:
     """Addendum B.1 canonical bytes. Rejects floats, lone surrogates and non-UTF-8 strings."""
 
-    _reject_float(value)
-    if isinstance(value, Mapping):
-        for key, item in value.items():
-            if not isinstance(key, str):
-                raise SessionContextError("non_string_key")
-            _reject_float(item)
+    _validate_json_value(value)
     try:
         text = json.dumps(
             value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False,
@@ -210,6 +251,8 @@ def canonical_session_context(context: Any) -> Dict[str, Any]:
 
     if isinstance(context, SessionContext):
         return context.as_dict()
+    if isinstance(context, str):
+        context = load_json_strict(context)
     if not isinstance(context, Mapping):
         raise SessionContextError("not_a_mapping")
     if set(context.keys()) != set(_SESSION_CONTEXT_FIELDS):
@@ -266,9 +309,14 @@ def parse_session_context(value: Any) -> Optional[SessionContext]:
     )
 
 
+def session_key_for(profile_id: str, session_id: str) -> str:
+    """`digest({profile_id, session_id})` over normalized ids; profile-partitioned by construction."""
+    return digest({"profile_id": profile_id, "session_id": session_id})
+
+
 def session_key(context: Any) -> str:
     canonical = canonical_session_context(context)
-    return digest({"profile_id": canonical["profile_id"], "session_id": canonical["session_id"]})
+    return session_key_for(canonical["profile_id"], canonical["session_id"])
 
 
 def session_context_hash(context: Any) -> str:
@@ -284,6 +332,11 @@ def validate_generation(context: Any, current_generation: Any) -> bool:
 def parse_host_capabilities(value: Any) -> Optional[Dict[str, Any]]:
     """The exact B.8 object, or ``None``. ``hook_timeout_ms`` is bounded by 2**31-1."""
 
+    if isinstance(value, str):
+        try:
+            value = load_json_strict(value)
+        except SessionContextError:
+            return None
     if not isinstance(value, Mapping) or set(value.keys()) != set(_HOST_CAPABILITY_FIELDS):
         return None
     if value.get("schema") != HOST_CAPABILITIES_SCHEMA:
@@ -294,8 +347,7 @@ def parse_host_capabilities(value: Any) -> Optional[Dict[str, Any]]:
     version = value.get("contract_version")
     if not isinstance(version, str) or not _SEMVER_RE.match(version):
         return None
-    resolved_at = value.get("resolved_at")
-    if not isinstance(resolved_at, str) or not _TIMESTAMP_RE.match(resolved_at):
+    if not valid_timestamp(value.get("resolved_at")):
         return None
     for name in ("select_context_session_id", "trace_dir_binding", "observer_lifecycle",
                  "structured_status", "experiment_lease"):
@@ -416,7 +468,7 @@ def build_capability_probe(
         raise SessionContextError("checks")
     if not isinstance(request_before, (bytes, bytearray)) or not isinstance(request_after, (bytes, bytearray)):
         raise SessionContextError("request_bytes")
-    if not isinstance(tested_at, str) or not _TIMESTAMP_RE.match(tested_at):
+    if not valid_timestamp(tested_at):
         raise SessionContextError("tested_at")
     before = digest_bytes(bytes(request_before))
     after = digest_bytes(bytes(request_after))
@@ -437,9 +489,21 @@ def build_capability_probe(
     return {name: probe[name] for name in _PROBE_FIELDS}
 
 
-def parse_capability_probe(value: Any) -> Optional[Dict[str, Any]]:
-    """Validate an emitted probe, including recomputed identity and result. Never repairs."""
+def parse_capability_probe(value: Any, capability_object: Any = None) -> Optional[Dict[str, Any]]:
+    """Validate an emitted probe against the trusted capability object.
 
+    ``capability_object`` is required: without it the ``capability_hash`` cannot be recomputed, and
+    a forged hash with a self-consistent ``probe_id`` would pass. Never repairs.
+    """
+
+    trusted = parse_host_capabilities(capability_object)
+    if trusted is None:
+        return None
+    if isinstance(value, str):
+        try:
+            value = load_json_strict(value)
+        except SessionContextError:
+            return None
     if not isinstance(value, Mapping) or set(value.keys()) != set(_PROBE_FIELDS):
         return None
     probe = dict(value)
@@ -449,9 +513,13 @@ def parse_capability_probe(value: Any) -> Optional[Dict[str, Any]]:
         return None
     if not isinstance(probe.get("contract_version"), str) or not _SEMVER_RE.match(probe["contract_version"]):
         return None
-    if not isinstance(probe.get("tested_at"), str) or not _TIMESTAMP_RE.match(probe["tested_at"]):
+    if not valid_timestamp(probe.get("tested_at")):
         return None
     if not isinstance(probe.get("capability_hash"), str) or not _HASH_RE.match(probe["capability_hash"]):
+        return None
+    if probe["capability_hash"] != capability_hash(trusted):
+        return None
+    if probe["host_build"] != trusted["host_build"] or probe["contract_version"] != trusted["contract_version"]:
         return None
     for name in ("request_before_sha256", "request_after_sha256"):
         if not isinstance(probe.get(name), str) or not _HASH_RE.match(probe[name]):
