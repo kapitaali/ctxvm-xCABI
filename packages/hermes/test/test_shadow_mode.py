@@ -799,5 +799,113 @@ class ObserverLifetimeTests(unittest.TestCase):
         self.assertEqual(ce._OBSERVERS, {}, "unload must clear every observer")
 
 
+class ShadowWriterBoundsTests(unittest.TestCase):
+    """Writer-level evidence bounds and selection-mode validation (fix4, 2026-11-29)."""
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp(prefix="ctxvm-bounds-home-"))
+        self.traces = Path(tempfile.mkdtemp(prefix="ctxvm-bounds-traces-"))
+        self.sid = "sid-w"
+        live._state().setdefault("policy_by_session", {})[self.sid] = {"home": str(self.home)}
+        self.tracer = Tracer(TraceInit(agent_id="w", model="m", provider="p", budget_tokens=10))
+        self.tracer.page({"tool": "read_file", "args": {"path": "a.md"}, "content": "A"})
+        self.page_hash = self.tracer._declared['tool:read_file({"path":"a.md"})']["contentHash"]
+
+    def tearDown(self):
+        live._state().get("policy_by_session", {}).pop(self.sid, None)
+        live._state().get("shadowWriteFailuresBySession", {}).pop(self.sid, None)
+
+    def _payload(self, **over):
+        payload = {"shadowSelection": True, "budgetTokens": 10, "residentTokens": 10,
+                   "floorTokens": 0, "droppedTokens": 0, "policyApplied": False,
+                   "selectionMode": "fresh", "droppedPages": [], "repositionedPages": [],
+                   "selectionHash": "sha256:" + "0" * 16,
+                   "prefixHash": "sha256:" + "1" * 16, "trigger": None}
+        payload.update(over)
+        return payload
+
+    def _write(self, payload):
+        log = self.traces / "_swallowed.log"
+        record = self.home / "ctxvm-shadow" / "selection.jsonl"
+        for path in (log, record):
+            if path.exists():
+                path.unlink()
+        with mock.patch.dict(os.environ, {"CTXVM_TRACE_DIR": str(self.traces)}):
+            live._write_shadow_record(self.sid, payload, self.tracer, session_match=True)
+        return log
+
+    def _record_lines(self):
+        path = self.home / "ctxvm-shadow" / "selection.jsonl"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def test_safe_int_accepts_the_evidence_range(self):
+        for value in (0, 1_000_000, 1_048_576, 2 ** 63 - 1):
+            self.assertEqual(live._safe_int(value), value)
+        for value in (-1, 2 ** 63, True, False, "1048576", None):
+            self.assertIsNone(live._safe_int(value), value)
+        # The log renderer keeps its own, much smaller bound.
+        self.assertEqual(live._diag_count(1_048_576), "invalid_count")
+        self.assertEqual(live._diag_count(1_000_000), "1000000")
+
+    def test_a_schema_valid_large_record_is_written_and_validated(self):
+        big = 2 ** 63 - 1
+        payload = self._payload(
+            budgetTokens=big, residentTokens=big, floorTokens=big - 1, droppedTokens=big - 1,
+            droppedPages=[{"ids": ["a.md"], "tokens": big,
+                           "contentHash": self.page_hash, "kind": "tool_result"}])
+        log = self._write(payload)
+        lines = self._record_lines()
+        self.assertEqual(len(lines), 1)
+        record = json.loads(lines[0])
+        validate_record(record)
+        self.assertEqual(record["budget_tokens"], big)
+        self.assertEqual(record["dropped_pages"][0]["tokens"], big)
+        self.assertFalse(log.exists())
+
+    def test_invalid_selection_modes_fail_closed(self):
+        cases = [("missing", ce._UNSET), ("none", None), ("empty", ""), ("zero", 0),
+                 ("false", False), ("list", []), ("dict", {}), ("upper", "FRESH"),
+                 ("newline", "fresh\nCANARY")]
+        for name, value in cases:
+            payload = self._payload()
+            if value is ce._UNSET:
+                payload.pop("selectionMode")
+            else:
+                payload["selectionMode"] = value
+            log = self._write(payload)
+            self.assertEqual(self._record_lines(), [], name)
+            self.assertEqual(live._state()["shadowWriteFailuresBySession"][self.sid], 1, name)
+            text = log.read_text()
+            self.assertIn("shadow_record_invalid reason=invalid_selection_mode", text, name)
+            self.assertEqual(text.count("\n"), 1, name)
+            self.assertNotIn("CANARY", text, name)
+            live._state()["shadowWriteFailuresBySession"].pop(self.sid, None)
+
+    def test_fresh_and_stable_are_accepted(self):
+        for mode in ("fresh", "stable"):
+            log = self._write(self._payload(selectionMode=mode))
+            lines = self._record_lines()
+            self.assertEqual(len(lines), 1, mode)
+            self.assertEqual(json.loads(lines[0])["policy"]["mode"], mode)
+            self.assertFalse(log.exists(), mode)
+
+    def test_schema_cross_field_rules_still_fail_closed(self):
+        cases = [
+            ("budget_zero", {"budgetTokens": 0}, "budget_tokens must be positive"),
+            ("floor_gt_resident", {"floorTokens": 11},
+             "floor_tokens must be <= resident_tokens"),
+            ("dropped_gt_resident", {"droppedTokens": 11},
+             "dropped_tokens must be <= resident_tokens"),
+        ]
+        for name, over, message in cases:
+            log = self._write(self._payload(**over))
+            self.assertEqual(self._record_lines(), [], name)
+            self.assertEqual(live._state()["shadowWriteFailuresBySession"][self.sid], 1, name)
+            text = log.read_text()
+            self.assertIn("ShadowSchemaError", text, name)
+            self.assertIn(message, text, name)
+            live._state()["shadowWriteFailuresBySession"].pop(self.sid, None)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

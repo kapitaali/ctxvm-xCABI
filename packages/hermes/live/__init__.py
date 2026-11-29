@@ -96,7 +96,7 @@ from uc3_planner import UC3Planner
 
 # Bumped whenever the adapter's wire behaviour changes. Written into every
 # .meta.json so a stale in-process copy is identifiable from its output alone.
-PLUGIN_VERSION = "0.13.40"
+PLUGIN_VERSION = "0.13.41"
 
 # --- KIT-1 sidecar + witness canonicalization (09-plugin-parity.md §3, §5) ----
 # Both flush paths build .meta.json through _canon_meta so the harnesses emit
@@ -1294,7 +1294,13 @@ def _diag_match(value: Any) -> str:
     return "unknown" if value is None else ("true" if value else "false")
 
 
-def _safe_int(value: Any, *, minimum: int = 0, maximum: int = _DIAG_COUNT_LIMIT) -> Optional[int]:
+# Evidence bounds are the wire type, not the log renderer's bound: a page or budget of 1,048,576
+# tokens is real, while `_diag_count` must still refuse to print it (fix4, 2026-11-29).
+_EVIDENCE_INT_MAX = 2 ** 63 - 1
+
+
+def _safe_int(value: Any, *, minimum: int = 0,
+              maximum: int = _EVIDENCE_INT_MAX) -> Optional[int]:
     """A payload scalar → int, or None. ``bool`` is not an int here and strings are never coerced."""
     if isinstance(value, bool) or not isinstance(value, int):
         return None
@@ -1420,7 +1426,8 @@ def _write_shadow_record(session_id: Any, payload: Dict[str, Any], tracer: Any,
         applied = payload.get("policyApplied")
         if not isinstance(applied, bool):
             raise _PayloadFieldError("invalid_policy_applied")
-        mode = payload.get("selectionMode") or "fresh"
+        # No truthiness default: a missing/None/empty mode is a malformed payload, not "fresh".
+        mode = payload.get("selectionMode")
         if not isinstance(mode, str) or mode not in ("fresh", "stable"):
             raise _PayloadFieldError("invalid_selection_mode")
         counts = st.setdefault("shadow_counts_by_session", {})
