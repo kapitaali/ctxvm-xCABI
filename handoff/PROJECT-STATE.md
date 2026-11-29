@@ -1,4 +1,4 @@
-# State (updated 2026-11-29; Step 1 addenda accepted, fix2 pending, D17 held)
+# State (updated 2026-11-29; observer fix2 not accepted, Step 1 contracts accepted, D17 held)
 
 ## Goal
 Make xCABI an adoptable open trace standard (08.1-UPDATE-PROMPT.md §1). Priority: real data > identical traces > falsifiable metrics > packaging.
@@ -13,12 +13,12 @@ Make xCABI an adoptable open trace standard (08.1-UPDATE-PROMPT.md §1). Priorit
 2. H12 NEGATIVE, mode engaged: no hold on read-once sweep; mid-prefix hole defeats cache (`RR-H12RESULT-20261119`).
 ## In progress (one item: what, blocker, next command)
 - Research lane: P13/P14 (`e10d249`), Part III + §9.2 fix (`d10c325`, `99f62f9`), `datamining/` tracked (`97cf743`), E1 LANDED (`a1bd004`), `fixture-bank/` v2 (2-hop, 442/442) + parked E0/E2 notes LANDED & VERIFIED (`e8149b5`, `RR-E0ENRICH-VERIFY`; E0/E2 $0).
-- Hermes lane: 0.13.39 fix2 WIP (`d9c0abe`/`f2bdee6`/`e543974`) awaits independent host-boundary review. Step 1 addenda + architecture erratum ACCEPTED as proposed normative contracts (`RR-CAPTURE-STEP1-ADDENDA-ACCEPTED`).
+- Hermes lane: 0.13.39 fix2 NOT ACCEPTED: real plan/eviction delivery omits `session_id`, numeric conversion leaks payload text, and observer references survive cleanup (`RR-SHADOW-OBSERVER-FIX2-REVIEW`). Step 1 contracts remain accepted.
 
 - **dsh lane (W22):** passive + active stub LANDED in ctxvm/open-dsh (`c623936`, `2eb8b4c`); mirror default, active opt-in. Adapter 35 pass + 1 skip; local mock + real Nous receipts clean (`RR-ACTIVESTUB-REVIEW`).
 - Gateway: pid 3930 holds 0.13.37; nine fresh `w8-shadow` sessions passed trace/schema/checker/replay gates.
 ## Next three (ordered, one line each)
-1. Independently review 0.13.39 fix2 + host `1bdf6dd`; then cut Step 1 cards against the accepted addenda/erratum. No sync/new batch/corpus growth.
+1. Observer fix3 routed for real delivery identity, content-free failures, and exception-safe observer cleanup (`RR-SHADOW-OBSERVER-FIX2-REVIEW`). No sync/new batch; Step 1 cards follow re-acceptance.
 2. E0 double negative PUBLISHED; E2 FAIL 2/5 CLOSED, HELD $0 — retry = new ruling. W8 parked.
 3. G3 prereg, D17 publication, D19/P11/H19 owner-gated; page.evict/stub wire landed.
 
