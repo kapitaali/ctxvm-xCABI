@@ -185,9 +185,9 @@ Files are written as `<session-id>.jsonl`. Hermes session ids begin with
 
 Date: 2026-11-28
 Plugin version: 0.13.37 (live, harness 0.23.4)
-Status: ROOT CAUSE CONFIRMED; third-round fix at plugin 0.13.40 (plugin `9b2832f`, host
-`fec00a87f7`: real delivery identity, content-free failures, observer lifetime), pending independent
-review. The installed copy is NOT synced and no gateway restart has been made.
+Status: ROOT CAUSE CONFIRMED; fourth-round fix at plugin 0.13.41 (`e9dac67`: evidence bounds split
+from diagnostic bounds, no truthiness default for `selectionMode`), pending independent review. The
+installed copy is NOT synced and no gateway restart has been made.
 Evidence base: authorized shadow batch `shadow-batch-20261128-ratified-v1` (18 attempts,
 16:45:47–17:03:46 UTC), which overlapped `shadow-batch-20261128-1840` for 836.003 s
 (`reports/RR-SHADOW-BATCH-CONCURRENCY-REVIEW-20261128.md` §2).
