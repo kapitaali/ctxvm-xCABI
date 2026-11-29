@@ -16,7 +16,8 @@ The single-run collector lock remains valid and is not a substitute for the per-
 ## 2. What passed
 
 - Plugin code and manifest both report 0.13.38.
-- Fresh, explicitly bound A/B routing works.
+- Fresh, explicitly bound A/B routing works. The requested red/green probe was reproduced on isolated
+  snapshots: `ba2f06d` returned `{'A': 0, 'B': 1}`; current `f1e40e4` returned `{'A': 1, 'B': 1}`.
 - Control-shadow emission passes `session_id` explicitly and works under the threaded dispatcher.
 - No observer-induced request mutation was found.
 - Current HEAD tests: shadow **30 passed**, context engine **71 passed**, full Hermes **277 passed + 15
