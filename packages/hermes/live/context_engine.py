@@ -444,12 +444,6 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
         # (measured 2026-11-11: naive sidecar read 2 selections it never made).
         self._meter: Dict[str, Any] = {"select": 0, "entered": 0, "skipped_control": 0,
                                       "by_profile": {}}
-        # W8C step 2: the observer that turns a selection into trace facts. Set by the plugin per
-        # session, because one engine serves every arm and the callback must land in the right tracer.
-        # Held in a one-slot list so a per-agent CLONE shares it: the host deepcopies the engine
-        # at agent build (before any turn), and a copied None would blind the clone forever while the
-        # plugin kept setting the observer on the process-level original (measured 2026-11-12).
-        self._observer_ref: List[Any] = [None]
         # Explicit opt-in for the unnamed legacy observer (`set_legacy_observer`). Off by default:
         # a session-less emission must not discover an observer by accident.
         self._legacy_observer = False
@@ -765,7 +759,7 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
                                       selectionHash=self._selection_hash(dropped, repositioned, units),
                                       trigger=(trigger or ("held" if self._selection_mode == "stable"
                                                            else None)),
-                                      callIndex=len(CALL_LOG)))
+                                      callIndex=len(CALL_LOG)), session_id)
         except Exception:  # noqa: BLE001 - reporting must never break a selection
             pass
         try:
@@ -860,7 +854,7 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
                     # turn and the total by 31 %, and both residuals come from that aggregation.
                     "beforeTokens": sum(_tokens_for(m) for m in request_messages),
                     "afterTokens": _after,
-                })
+                }, session_id)
         except Exception:  # noqa: BLE001 - reporting must never break a selection
             pass
         return assembled
@@ -1000,9 +994,6 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
         entry["cb"] = callback
         if plan_callback is not None:
             entry["plan"] = plan_callback
-        # Shared slot the host's per-agent clone reads. Naming an observer never writes the unnamed
-        # legacy slot, so an unidentified emission cannot reach a named session's callback.
-        self._observer_ref[0] = callback
         return True
 
     def clear_observer(self, session_id: Any) -> bool:
@@ -1030,7 +1021,6 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
         _LEGACY_OBSERVER["cb"] = callback
         if plan_callback is not None:
             _LEGACY_OBSERVER["plan"] = plan_callback
-        self._observer_ref[0] = callback
 
     def note_refault(self, args: Any) -> int:
         """W8C: the model asked for the same page again — pin it, at CALL time.
@@ -1369,7 +1359,8 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
         # The meter is the one attribute a clone must SHARE, not copy: the plugin holds the
         # original, the host runs the clone, and the selection count has to be visible to both.
         fresh._meter = self._meter
-        fresh._observer_ref = self._observer_ref
+        # Observers live in the module-level per-session registry, so a clone needs no slot of its
+        # own — and none can retain a closed session's callback (review 2026-11-29 §5).
         return fresh
 
 

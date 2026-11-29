@@ -611,6 +611,80 @@ class ShadowObserverRoutingTests(unittest.TestCase):
         self.assertEqual(live._diag_reason("no_ref"), "no_ref")
         self.assertEqual(live._diag_reason("free text"), "invalid_reason")
 
+    def test_real_paged_delivery_passes_the_session_to_strict_callbacks(self):
+        got = {"plans": [], "evictions": []}
+
+        def plan_cb(payload, session_id=None):
+            if session_id != "sid-a":
+                raise AssertionError(f"plan origin {session_id!r}")
+            got["plans"].append(payload)
+
+        def eviction_cb(payload, session_id=None):
+            if session_id != "sid-a":
+                raise AssertionError(f"eviction origin {session_id!r}")
+            got["evictions"].append(payload)
+
+        self.assertTrue(self.engine.set_observer("sid-a", eviction_cb, plan_cb))
+        paged = dict(self.pol, engine="ctxvm", arm="paged", shadowSelection=False)
+        saved = ce._POLICY_MOD
+        ce._POLICY_MOD = types.SimpleNamespace(policy=lambda: dict(paged))
+        try:
+            selected = self.engine.select_context(list(_tx()), session_id="sid-a")
+        finally:
+            ce._POLICY_MOD = saved
+        self.assertIsInstance(selected, list)
+        self.assertEqual(len(got["plans"]), 1, "strict plan callback must accept the delivery")
+        self.assertEqual(len(got["evictions"]), 1,
+                         "strict eviction callback must accept the delivery")
+
+    def test_numeric_payload_canaries_cannot_reach_the_log(self):
+        home = Path(tempfile.mkdtemp(prefix="ctxvm-num-home-"))
+        traces = Path(tempfile.mkdtemp(prefix="ctxvm-num-traces-"))
+        st = live._state()
+        st.setdefault("policy_by_session", {})["sid-n"] = {"home": str(home)}
+        tr = Tracer(TraceInit(agent_id="n", model="m", provider="p", budget_tokens=10))
+        base = {"shadowSelection": True, "budgetTokens": 10, "residentTokens": 10,
+                "floorTokens": 0, "droppedTokens": 0, "policyApplied": False,
+                "selectionMode": "fresh", "droppedPages": [], "repositionedPages": []}
+        cases = [
+            ("budgetTokens", "BUDGETCANARY\nFORGED-LINE", "invalid_budget_tokens"),
+            ("residentTokens", "RESIDENTCANARY\nX", "invalid_resident_tokens"),
+            ("floorTokens", -1, "invalid_floor_tokens"),
+            ("droppedTokens", True, "invalid_dropped_tokens"),
+            ("policyApplied", "yes", "invalid_policy_applied"),
+            ("selectionMode", "MODE\nCANARY", "invalid_selection_mode"),
+        ]
+        try:
+            for field, value, code in cases:
+                payload = dict(base)
+                payload[field] = value
+                log = traces / "_swallowed.log"
+                if log.exists():
+                    log.unlink()
+                with mock.patch.dict(os.environ, {"CTXVM_TRACE_DIR": str(traces)}):
+                    live._write_shadow_record("sid-n", payload, tr, session_match=True)
+                text = log.read_text()
+                self.assertIn(f"shadow_record_invalid reason={code}", text, field)
+                self.assertNotIn("CANARY", text, field)
+                self.assertNotIn("FORGED", text, field)
+                self.assertEqual(text.count("\n"), 1, field)
+            # Page tokens take the same path, after the page itself resolves.
+            tr.page({"tool": "read_file", "args": {"path": "a.md"}, "content": "A body"})
+            h = tr._declared['tool:read_file({"path":"a.md"})']["contentHash"]
+            payload = dict(base, droppedPages=[{"ids": ["a.md"], "tokens": "TOKCANARY\nX",
+                                                "contentHash": h, "kind": "tool_result"}])
+            log = traces / "_swallowed.log"
+            if log.exists():
+                log.unlink()
+            with mock.patch.dict(os.environ, {"CTXVM_TRACE_DIR": str(traces)}):
+                live._write_shadow_record("sid-n", payload, tr, session_match=True)
+            text = log.read_text()
+            self.assertIn("shadow_record_invalid reason=invalid_page_tokens", text)
+            self.assertNotIn("TOKCANARY", text)
+            self.assertEqual(text.count("\n"), 1)
+        finally:
+            st["policy_by_session"].pop("sid-n", None)
+
     def test_named_routing_leaves_request_pages_and_pins_untouched(self):
         a = []
         self.engine.set_observer("sid-a", lambda p: None, a.append)
@@ -624,6 +698,105 @@ class ShadowObserverRoutingTests(unittest.TestCase):
         self.assertEqual(self.engine._pages, pages_before)
         self.assertEqual(self.engine._pin_order, pins_before)
         self.assertEqual(len(a), 1)
+
+
+class ObserverLifetimeTests(unittest.TestCase):
+    """Observer cleanup: no retained callbacks, and cleanup survives a flush failure."""
+
+    def setUp(self):
+        live._clear_env_for_tests()
+        self.home = Path(tempfile.mkdtemp(prefix="ctxvm-life-home-"))
+        self.traces = Path(tempfile.mkdtemp(prefix="ctxvm-life-traces-"))
+        (self.home / "config.yaml").write_text(
+            "context:\n  engine: compressor\nplugins:\n  entries:\n"
+            "    ctxvm-tracer:\n      settings:\n        budgetTokens: 24000\n"
+            "        shadowSelection: true\n")
+        ce._OBSERVERS.clear()
+
+    def tearDown(self):
+        ce._OBSERVERS.clear()
+        live._clear_env_for_tests()
+
+    def _register(self):
+        class Ctx:
+            def __init__(self):
+                self.hooks = {}
+                self.unload = None
+                self.engine = None
+
+            def register_hook(self, name, cb):
+                self.hooks[name] = cb
+                return lambda: None
+
+            def on_unload(self, cb):
+                self.unload = cb
+
+            def register_command(self, name, cb, description=""):
+                return None
+
+            def get_config(self, key):
+                return None
+
+            def register_context_engine(self, engine):
+                self.engine = engine
+
+        ctx = Ctx()
+        with mock.patch.dict(os.environ, {"CTXVM_TRACE_DIR": str(self.traces),
+                                          "HERMES_HOME": str(self.home)}):
+            live.register(ctx)
+        return ctx
+
+    def test_clear_observer_releases_callback_and_tracer_references(self):
+        import gc
+        import weakref
+
+        engine = ce.build_engine(v_budget=24000)
+
+        class _TracerRef:
+            tag = "tracer"
+
+        def make():
+            tracer = _TracerRef()
+            def cb(payload, session_id=None):
+                return tracer
+            self.assertTrue(engine.set_observer("sid-a", cb, cb))
+            return weakref.ref(cb), weakref.ref(tracer)
+
+        cb_ref, tracer_ref = make()
+        self.assertIsNotNone(cb_ref())
+        self.assertTrue(engine.clear_observer("sid-a"))
+        gc.collect()
+        self.assertIsNone(cb_ref(), "the closed session's callback is still reachable")
+        self.assertIsNone(tracer_ref(), "the closed session's tracer is still reachable")
+        self.assertFalse(hasattr(engine, "_observer_ref"),
+                         "the routing remnant must not survive")
+
+    def test_session_end_cleanup_runs_when_the_flush_raises(self):
+        ctx = self._register()
+        ctx.hooks["on_session_start"](session_id="live-s", model="m", provider="p")
+        engine = live._state()["engine_obj"]
+        self.assertIsNotNone(engine)
+        self.assertTrue(engine.set_observer("live-s", lambda p: None,
+                                            lambda p, session_id=None: None))
+        vm = live._state()["plugin"]
+        with mock.patch.object(vm, "finish_all", side_effect=RuntimeError("flush boom")):
+            with self.assertRaises(RuntimeError):
+                ctx.hooks["on_session_end"](session_id="live-s")
+        self.assertNotIn("live-s", ce._OBSERVERS,
+                         "a flush failure must not skip observer cleanup")
+
+    def test_unload_cleanup_runs_when_the_flush_raises(self):
+        ctx = self._register()
+        ctx.hooks["on_session_start"](session_id="live-s", model="m", provider="p")
+        engine = live._state()["engine_obj"]
+        self.assertTrue(engine.set_observer("live-s", lambda p: None,
+                                            lambda p, session_id=None: None))
+        self.assertIsNotNone(ctx.unload)
+        vm = live._state()["plugin"]
+        with mock.patch.object(vm, "finish_all", side_effect=RuntimeError("flush boom")):
+            with self.assertRaises(RuntimeError):
+                ctx.unload()
+        self.assertEqual(ce._OBSERVERS, {}, "unload must clear every observer")
 
 
 if __name__ == "__main__":

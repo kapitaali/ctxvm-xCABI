@@ -76,7 +76,7 @@ if str(_plugin_dir) not in sys.path:
     sys.path.insert(1, str(_plugin_dir))
 
 from plugin import create_ctxvm_plugin, identity_from_payload  # noqa: E402
-from shadow_schema import validate_record as _validate_shadow_record  # noqa: E402
+from shadow_schema import ShadowSchemaError, validate_record as _validate_shadow_record  # noqa: E402
 # Kept as a static import so sync-plugin's import-derived set installs the sibling.
 # The live adapter uses the by-path loader below, never this possibly-stale binding.
 from profile_policy import policy as _policy_for_module_set  # noqa: E402,F401
@@ -96,7 +96,7 @@ from uc3_planner import UC3Planner
 
 # Bumped whenever the adapter's wire behaviour changes. Written into every
 # .meta.json so a stale in-process copy is identifiable from its output alone.
-PLUGIN_VERSION = "0.13.39"
+PLUGIN_VERSION = "0.13.40"
 
 # --- KIT-1 sidecar + witness canonicalization (09-plugin-parity.md §3, §5) ----
 # Both flush paths build .meta.json through _canon_meta so the harnesses emit
@@ -435,7 +435,7 @@ def _swallow(where: str, exc: BaseException) -> None:
             return
         with open(f, "a", encoding="utf-8") as fh:
             fh.write(f"{_time.strftime('%Y-%m-%dT%H:%M:%S')} {where}: "
-                     f"{type(exc).__name__}: {exc}\n")
+                     f"{type(exc).__name__}: {_safe_exc_text(exc)}\n")
     except Exception:  # noqa: BLE001 - the recorder itself must never raise
         pass
 
@@ -1294,6 +1294,38 @@ def _diag_match(value: Any) -> str:
     return "unknown" if value is None else ("true" if value else "false")
 
 
+def _safe_int(value: Any, *, minimum: int = 0, maximum: int = _DIAG_COUNT_LIMIT) -> Optional[int]:
+    """A payload scalar → int, or None. ``bool`` is not an int here and strings are never coerced."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if minimum <= value <= maximum else None
+
+
+# Only these prefixes are ever rendered into `_swallowed.log`. Everything else degrades to the
+# exception class name: a payload value must never be able to reach a log line (review 2026-11-29 §4).
+_SAFE_LOG_PREFIXES = (
+    "shadow_page_unresolved ",
+    "shadow_page_invalid ",
+    "shadow_record_invalid ",
+    "shadow_session_mismatch ",
+)
+_PRINTABLE_RE = re.compile(r"[^\x20-\x7e]")
+
+
+def _safe_exc_text(exc: BaseException) -> str:
+    """One bounded printable line, and only for diagnostics this module constructs."""
+    try:
+        text = _PRINTABLE_RE.sub("?", str(exc)).strip()[:200]
+    except Exception:  # noqa: BLE001 - an unprintable exception is just its type
+        return type(exc).__name__
+    if isinstance(exc, ShadowSchemaError):
+        return text or type(exc).__name__   # field names and constants only, by construction
+    for prefix in _SAFE_LOG_PREFIXES:
+        if text.startswith(prefix):
+            return text
+    return type(exc).__name__
+
+
 def _log_session_mismatch(where: str, target: Any, origin: Any) -> None:
     """Content-free diagnostic: an observer payload reached the wrong session's writer.
 
@@ -1308,6 +1340,13 @@ def _log_session_mismatch(where: str, target: Any, origin: Any) -> None:
             f"origin={hashlib.sha256(str(origin).encode('utf-8')).hexdigest()[:8]}"))
     except Exception:  # noqa: BLE001 - observation must never break a turn
         pass
+
+
+class _PayloadFieldError(ValueError):
+    """A payload scalar failed validation. The message is an allowlisted code, never the value."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(f"shadow_record_invalid reason={code}")
 
 
 def _write_shadow_record(session_id: Any, payload: Dict[str, Any], tracer: Any,
@@ -1358,13 +1397,32 @@ def _write_shadow_record(session_id: Any, payload: Dict[str, Any], tracer: Any,
                     raise ValueError("shadow_page_unresolved reason=ref_not_declared")
                 page_id = "sha256:" + hashlib.sha256(
                     (refs[0] + "|" + content_hash).encode("utf-8")).hexdigest()
-                pages.append({"page_id": page_id,
-                              "tokens": int(entry.get("tokens") or 0),
+                tokens = _safe_int(entry.get("tokens"))
+                if tokens is None:
+                    raise _PayloadFieldError("invalid_page_tokens")
+                pages.append({"page_id": page_id, "tokens": tokens,
                               "kind": page.get("kind") or "tool_result"})
             return pages
 
         dropped_pages = _hashed_pages(payload.get("droppedPages"))
         repositioned_pages = _hashed_pages(payload.get("repositionedPages"))
+        # Every scalar is validated before it is converted: `int()` on a payload string would put the
+        # raw value into the exception and thus into the log (review 2026-11-29 §4).
+        scalars = {
+            "budget_tokens": _safe_int(payload.get("budgetTokens")),
+            "resident_tokens": _safe_int(payload.get("residentTokens")),
+            "floor_tokens": _safe_int(payload.get("floorTokens")),
+            "dropped_tokens": _safe_int(payload.get("droppedTokens")),
+        }
+        for field, value in scalars.items():
+            if value is None:
+                raise _PayloadFieldError(f"invalid_{field}")
+        applied = payload.get("policyApplied")
+        if not isinstance(applied, bool):
+            raise _PayloadFieldError("invalid_policy_applied")
+        mode = payload.get("selectionMode") or "fresh"
+        if not isinstance(mode, str) or mode not in ("fresh", "stable"):
+            raise _PayloadFieldError("invalid_selection_mode")
         counts = st.setdefault("shadow_counts_by_session", {})
         counts[session_id] = int(counts.get(session_id, 0)) + 1
         engine_path = Path(__file__).with_name("context_engine.py")
@@ -1375,19 +1433,18 @@ def _write_shadow_record(session_id: Any, payload: Dict[str, Any], tracer: Any,
             "turn": tracer._turn if getattr(tracer, "_turn", -1) >= 0 else 0,
             "call_index": counts[session_id] - 1,
             "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
-            "policy": {"name": "keep-law", "version": policy_version,
-                       "mode": payload.get("selectionMode") or "fresh"},
-            "budget_tokens": int(payload.get("budgetTokens") or 0),
-            "resident_tokens": int(payload.get("residentTokens") or 0),
-            "floor_tokens": int(payload.get("floorTokens") or 0),
-            "dropped_tokens": int(payload.get("droppedTokens") or 0),
+            "policy": {"name": "keep-law", "version": policy_version, "mode": mode},
+            "budget_tokens": scalars["budget_tokens"],
+            "resident_tokens": scalars["resident_tokens"],
+            "floor_tokens": scalars["floor_tokens"],
+            "dropped_tokens": scalars["dropped_tokens"],
             "dropped_pages": dropped_pages,
             "repositioned_pages": repositioned_pages,
             "selection_hash": payload.get("selectionHash"),
             "prefix_hash": payload.get("prefixHash"),
             "trigger": payload.get("trigger"),
             "request_unchanged": True,
-            "policy_applied": bool(payload.get("policyApplied")),
+            "policy_applied": applied,
         }
         # Fail-closed data-integrity gate: no malformed record reaches disk.
         _validate_shadow_record(record)
@@ -1740,7 +1797,8 @@ def register(ctx) -> None:
                             _log_session_mismatch("record_selection", _target, session_id)
                             return
                         _tr = _vm.tracer_for(_target)
-                        _tr.note_evicted(int(payload.get("evictedTokens") or 0))
+                        _tr.note_evicted(_safe_int(payload.get("evictedTokens"),
+                                                  maximum=10 ** 9) or 0)
                         _before = payload.get("beforeTokens")
                         _after = payload.get("afterTokens")
                         if isinstance(_before, int) and isinstance(_after, int):
@@ -1846,16 +1904,18 @@ def register(ctx) -> None:
             vm.on_session_end(kwargs)
         elif TRACE_FEATURE in features:
             stats["skipped_untraced"] += 1
-        _flush_traces()
-        # The observer registry outlives a session by design only until its end: drop this id so a
-        # closed session's callbacks/tracers are not retained by the process-level engine.
-        _sid = _normalize_session_id(kwargs.get("session_id", ""))
-        _engine = _state().get("engine_obj")
-        if _sid and _engine is not None and hasattr(_engine, "clear_observer"):
-            try:
-                _engine.clear_observer(_sid)
-            except Exception as _exc:  # noqa: BLE001 - cleanup must never break a turn
-                _swallow("clear_observer", _exc)
+        try:
+            _flush_traces()
+        finally:
+            # Observer cleanup runs even when the flush raises: the session is over either way, and a
+            # retained callback would outlive it (review 2026-11-29 §5).
+            _sid = _normalize_session_id(kwargs.get("session_id", ""))
+            _engine = _state().get("engine_obj")
+            if _sid and _engine is not None and hasattr(_engine, "clear_observer"):
+                try:
+                    _engine.clear_observer(_sid)
+                except Exception as _exc:  # noqa: BLE001 - cleanup must never break a turn
+                    _swallow("clear_observer", _exc)
         for uc in _enabled_stubs(features):
             uc.on_session_end(kwargs)
 
@@ -2500,13 +2560,15 @@ def register(ctx) -> None:
 
     # Register cleanup on plugin unload
     def _unload() -> None:
-        _flush_traces()
-        engine = _state().get("engine_obj")
-        if engine is not None and hasattr(engine, "clear_all_observers"):
-            try:
-                engine.clear_all_observers()
-            except Exception as _exc:  # noqa: BLE001 - unload must not raise
-                _swallow("clear_all_observers", _exc)
+        try:
+            _flush_traces()
+        finally:
+            engine = _state().get("engine_obj")
+            if engine is not None and hasattr(engine, "clear_all_observers"):
+                try:
+                    engine.clear_all_observers()
+                except Exception as _exc:  # noqa: BLE001 - unload must not raise
+                    _swallow("clear_all_observers", _exc)
 
     ctx.on_unload(_unload)
 
