@@ -170,6 +170,10 @@ def _validate_json_value(value: Any) -> None:
         for key, item in value.items():
             if not isinstance(key, str):
                 raise SessionContextError("non_string_key")
+            try:
+                key.encode("utf-8")
+            except UnicodeEncodeError as exc:
+                raise SessionContextError("invalid_utf8") from exc
             _validate_json_value(item)
     elif isinstance(value, (list, tuple)):
         for item in value:
@@ -393,17 +397,17 @@ def parse_effective_config_values(values: Any) -> Optional[Dict[str, Any]]:
             if item != expected:
                 return None
         elif name == "resolver_version":
-            if not isinstance(item, str) or not _SEMVER_RE.match(item):
+            if not isinstance(item, str) or not _SEMVER_RE.fullmatch(item):
                 return None
         elif name == "host_build":
-            if not isinstance(item, str) or not _HOST_BUILD_RE.match(item):
+            if not isinstance(item, str) or not _HOST_BUILD_RE.fullmatch(item):
                 return None
         elif name == "plugin_version":
-            if not isinstance(item, str) or not _SEMVER_RE.match(item):
+            if not isinstance(item, str) or not _SEMVER_RE.fullmatch(item):
                 return None
         elif name == "profile_id":
-            if normalize_context_id(item) is None:
-                return None
+            if not isinstance(item, str) or normalize_context_id(item) != item:
+                return None  # already-normalized NFC id; never retain an NFD/repairable form
         elif name == "engine":
             if item not in ("compressor", "ctxvm"):
                 return None

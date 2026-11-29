@@ -80,7 +80,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, List, Optional, Set, Tuple
 
 # Bumped with the adapter's wire behaviour; the host's effective-config hash includes it.
-PLUGIN_VERSION = "0.13.44"
+PLUGIN_VERSION = "0.13.45"
 
 try:  # package import (`live.context_engine`)
     from . import session_context as _session_context
@@ -365,8 +365,12 @@ def register_session_context(context: Any) -> str:
 
 
 def current_session_context(session_id: Any, profile_id: Any = None) -> Optional[Any]:
-    """The registered context for a session; with no profile, only when exactly one matches."""
-    sid = normalize_session_id(session_id)
+    """The registered context for a session; with no profile, only when exactly one matches.
+
+    Contextual ids use normalized-id (NFC) semantics; the looser legacy grammar remains only for
+    no-context observer routing.
+    """
+    sid = _session_context.normalize_context_id(session_id)
     if sid is None:
         return None
     if isinstance(profile_id, str):
@@ -384,7 +388,7 @@ def current_session_context(session_id: Any, profile_id: Any = None) -> Optional
 
 def validate_session_context(session_id: Any, context: Any) -> Optional[Any]:
     """The registered context this emission may name, or ``None`` (fail closed, never register)."""
-    sid = normalize_session_id(session_id)
+    sid = _session_context.normalize_context_id(session_id)
     if sid is None or context is None:
         return None
     parsed = _session_context.parse_session_context(context)
@@ -400,8 +404,12 @@ def validate_session_context(session_id: Any, context: Any) -> Optional[Any]:
 
 
 def clear_session_context(session_id: Any, profile_id: Any = None) -> bool:
-    """Drop runtime entries for a session (one profile when named). Never touches durable state."""
-    sid = normalize_session_id(session_id)
+    """Drop runtime entries for a session (one profile when named). Never touches durable state.
+
+    An unqualified call clears only an UNAMBIGUOUS single partition; an ambiguous raw id clears
+    nothing rather than erasing another profile's state.
+    """
+    sid = _session_context.normalize_context_id(session_id)
     if sid is None:
         return False
     with _SESSION_CONTEXTS_LOCK:
@@ -410,6 +418,8 @@ def clear_session_context(session_id: Any, profile_id: Any = None) -> bool:
             keys = {_session_context.session_key_for(profile_id, sid)} if profile_id else set()
         else:
             keys = set(_SESSION_INDEX.get(sid) or ())
+            if len(keys) > 1:
+                return False  # ambiguous raw id: never clear every profile
         removed = False
         for key in keys:
             if _SESSION_CONTEXTS.pop(key, None) is not None:
@@ -1160,8 +1170,9 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
         sid = normalize_session_id(session_id) if session_id is not _UNSET else None
         if session_key is not None:
             entry = _OBSERVERS.get(session_key)
-            if entry is None and sid is not None:
-                keys = set(_SESSION_INDEX.get(sid) or ())
+            ctx_sid = _session_context.normalize_context_id(session_id)
+            if entry is None and ctx_sid is not None:
+                keys = set(_SESSION_INDEX.get(ctx_sid) or ())
                 legacy = _OBSERVERS.get(f"id:{sid}")
                 if legacy is not None and keys == {session_key}:
                     entry = legacy
@@ -1197,10 +1208,12 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
         if isinstance(session_key, str) and session_key:
             return _OBSERVERS.pop(session_key, None) is not None
         removed = _OBSERVERS.pop(f"id:{sid}", None) is not None
-        for key, entry in list(_OBSERVERS.items()):
-            if isinstance(entry, dict) and entry.get("session_id") == sid:
-                _OBSERVERS.pop(key, None)
-                removed = True
+        # Contextual cleanup only when the raw id names exactly one partition; an ambiguous id
+        # must not erase another profile's observers.
+        ctx_sid = _session_context.normalize_context_id(session_id)
+        keys = set(_SESSION_INDEX.get(ctx_sid) or ()) if ctx_sid is not None else set()
+        if len(keys) == 1:
+            removed = _OBSERVERS.pop(next(iter(keys)), None) is not None or removed
         return removed
 
     def clear_all_observers(self) -> int:

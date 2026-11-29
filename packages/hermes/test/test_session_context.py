@@ -199,6 +199,35 @@ class SessionContextValueTests(unittest.TestCase):
                      '"fencing_token":null,"effective_config_hash":"sha256:' + "0" * 64 + '"}')
         self.assertIsNone(sc.parse_session_context(duplicate))
 
+    def test_lone_surrogate_object_keys_are_rejected(self):
+        for text in ('{"\\ud800":1}', '{"outer":[{"\\udfff":2}]}', '{"a":{"\\ud800":1}}'):
+            with self.assertRaises(sc.SessionContextError):
+                sc.load_json_strict(text)
+
+    def test_b5_grammars_reject_trailing_lf_and_nfd_profile(self):
+        base = {
+            "session_context_schema": sc.SESSION_CONTEXT_SCHEMA,
+            "host_capability_schema": sc.HOST_CAPABILITIES_SCHEMA,
+            "resolver_version": "1.0.0",
+            "host_build": "git:" + "a" * 40,
+            "plugin_version": "0.13.44",
+            "profile_id": "default",
+            "engine": "ctxvm",
+            "budget_tokens": 24000,
+            "selection_mode": "fresh",
+            "shadow_selection": False,
+            "stub_mode": "off",
+            "trace_dir_id": "sha256:" + "b" * 64,
+            "hook_timeout_ms": 30000,
+            "hook_dispatch_mode": "bounded_worker",
+            "fallback_provider_digest": None,
+            "fallback_model_digest": None,
+        }
+        for over in ({"resolver_version": "1.0.0\n"}, {"host_build": "git:" + "a" * 40 + "\n"},
+                     {"plugin_version": "0.13.44\n"}, {"profile_id": "e\u0301"}):
+            self.assertIsNone(sc.parse_effective_config_values({**base, **over}), over)
+        self.assertIsNotNone(sc.parse_effective_config_values(base))
+
     def test_timestamps_are_real_calendar_times(self):
         for bad in ("2026-99-99T99:99:99.999Z", "2026-02-30T00:00:00.000Z",
                     "2026-11-29T24:00:00.000Z", "2026-11-29T12:60:00.000Z",
@@ -615,6 +644,45 @@ class RuntimeRegistryTests(unittest.TestCase):
         self.assertEqual(ce.register_session_context(
             self.ctx(profile_id="\u00e9")), "registered")
         self.assertIsNotNone(ce.current_session_context("sess-1", "e\u0301"))
+        ce.clear_all_session_contexts()
+
+
+    def test_nfd_session_id_contextual_lookup_validate_clear(self):
+        from live import context_engine as ce
+        ce.clear_all_session_contexts()
+        nfd = "e\u0301"
+        nfc = "\u00e9"
+        context_nfd = self.ctx(session_id=nfd)
+        self.assertEqual(ce.register_session_context(context_nfd), "registered")
+        stored = ce.current_session_context(nfd, "default")
+        self.assertIsNotNone(stored)
+        self.assertEqual(stored["session_id"], nfc)
+        self.assertIsNotNone(ce.validate_session_context(nfd, stored))
+        self.assertTrue(ce.clear_session_context(nfd, "default"))
+        self.assertIsNone(ce.current_session_context(nfd, "default"))
+        ce.clear_all_session_contexts()
+
+    def test_context_free_end_does_not_clear_another_profile(self):
+        from live import context_engine as ce
+        ce.clear_all_session_contexts()
+        a = self.ctx(profile_id="profile-a")
+        b = self.ctx(profile_id="profile-b")
+        ce.register_session_context(a)
+        ce.register_session_context(b)
+        key_a = sc.session_key(a)
+        key_b = sc.session_key(b)
+        engine = ce.build_engine(v_budget=24000)
+        engine.set_observer("sess-1", lambda p: None, lambda p: None, session_key=key_a)
+        engine.set_observer("sess-1", lambda p: None, lambda p: None, session_key=key_b)
+        # Context-free cleanup: ambiguous raw id must change nothing.
+        self.assertFalse(ce.clear_session_context("sess-1"))
+        self.assertFalse(engine.clear_observer("sess-1"))
+        self.assertIsNotNone(ce.current_session_context("sess-1", "profile-a"))
+        self.assertIsNotNone(ce.current_session_context("sess-1", "profile-b"))
+        # A keyed cleanup removes exactly one profile.
+        self.assertTrue(ce.clear_session_context("sess-1", "profile-a"))
+        self.assertIsNone(ce.current_session_context("sess-1", "profile-a"))
+        self.assertIsNotNone(ce.current_session_context("sess-1", "profile-b"))
         ce.clear_all_session_contexts()
 
 
