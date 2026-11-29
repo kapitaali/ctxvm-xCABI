@@ -565,6 +565,7 @@ def _validated_page_keys(page_keys: Any) -> Dict[str, Dict[str, Any]]:
         return {}
     out: Dict[str, Dict[str, Any]] = {}
     by_derived_id: Dict[str, Dict[str, Any]] = {}
+    collided: Set[str] = set()
     for call_id, value in page_keys.items():
         if not isinstance(call_id, str) or not call_id:
             continue
@@ -573,11 +574,15 @@ def _validated_page_keys(page_keys: Any) -> Dict[str, Dict[str, Any]]:
             continue
         canonical = parsed.as_dict()
         derived = _page_key.page_id(canonical)
+        if derived in collided:
+            continue  # a collided derived id stays rejected for the whole map
         other = by_derived_id.get(derived)
         if other is not None and other != canonical:
             for existing_call, existing_key in list(out.items()):
                 if existing_key == other:
                     out.pop(existing_call, None)
+            by_derived_id.pop(derived, None)
+            collided.add(derived)
             continue  # neither colliding key is carried as named evidence
         by_derived_id[derived] = canonical
         out[call_id] = canonical

@@ -27,8 +27,8 @@ verifier CLI, or lease authority. Those are later cards.
 
 `ctxvm-page-key/v1` has exactly `schema` (const), `logical_ref`, and `content_hash`.
 
-- `logical_ref`: non-empty UTF-8 string, at most 64 KiB, no NUL, no control characters; NFC normalization
-  is not applied because the ref is opaque exact identity.
+- `logical_ref`: non-empty UTF-8 string, at most 64 KiB, no NUL (addendum B.2); NFC normalization is
+  not applied because the ref is opaque exact identity.
 - `content_hash`: `sha256:<8 lowercase hex>` (wire PageId grammar).
 - canonical bytes follow addendum B.1; `page_key_hash = digest(canonical_page_key)` is a contract digest.
 - equality is exact on `(logical_ref, content_hash)`; same ref with two hashes is two distinct pages.

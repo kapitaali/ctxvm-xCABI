@@ -154,6 +154,8 @@ class EngineCarriageTests(unittest.TestCase):
         b = page_key(ref="tool:other()", hash_value="sha256:bbbbbbbb")
         with mock.patch.object(ce._page_key, "page_id", return_value="sha256:" + "0" * 64):
             self.assertEqual(ce._validated_page_keys({"c0": a, "c1": b}), {})
+            # A later duplicate of a collided key must not re-enter the map.
+            self.assertEqual(ce._validated_page_keys({"c0": a, "c1": b, "c2": a}), {})
 
     def test_exact_key_reaches_plan_observer(self):
         ce.register_session_context(self.ctx)
