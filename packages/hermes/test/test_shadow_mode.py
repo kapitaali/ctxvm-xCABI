@@ -448,16 +448,19 @@ class ShadowObserverRoutingTests(unittest.TestCase):
         self.pol = dict(self.POL, home=str(self.home))
         self.engine = ce.build_engine(v_budget=30000)
         ce._OBSERVERS.clear()
+        # Install the policy directly, not through mock.patch: two threads entering and exiting one
+        # patch object corrupt its undo stack and leak the stub into the engine suite that runs next
+        # (found in the combined invocation, 2026-11-29).
+        self._saved_policy = ce._POLICY_MOD
+        ce._POLICY_MOD = types.SimpleNamespace(policy=lambda: dict(self.pol))
 
     def tearDown(self):
+        ce._POLICY_MOD = self._saved_policy
         ce._OBSERVERS.clear()
         ce._LEGACY_OBSERVER.update({"cb": None, "plan": None})
 
     def _plan(self, session_id=ce._UNSET, engine=None):
-        target = engine or self.engine
-        with mock.patch.object(ce, "_POLICY_MOD",
-                               types.SimpleNamespace(policy=lambda: dict(self.pol))):
-            return target.select_context(list(_tx()), session_id=session_id)
+        return (engine or self.engine).select_context(list(_tx()), session_id=session_id)
 
     def test_interleaved_sessions_reach_only_their_own_plan_callback(self):
         a, b = [], []

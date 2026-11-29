@@ -55,8 +55,11 @@ overlap** (two threads, barrier inside the callbacks), control-shadow routing, e
 `clear_observer`, foreign payload through the wrong tracer, malicious diagnostic canaries captured
 from the final `_swallowed.log` line, and request/pages/pins integrity.
 
-Combined focused run is green: `test_shadow_mode.py` + `test_context_engine.py` in one invocation,
-with the stub `get_status` shapes unified so no order dependence remains.
+Combined focused run is green: `test_shadow_mode.py` + `test_context_engine.py` in one invocation.
+Two order-dependent leaks were removed: the two test modules' stub `get_status` shapes now agree, and
+the routing fixture installs its policy by assignment with a `tearDown` restore instead of
+`mock.patch.object` (two threads entering one patch object corrupted its undo stack and left the stub
+policy installed for the engine suite).
 
 Host regression `tests/agent/test_context_engine_session_boundary.py` (6 tests): default 30 s
 dispatcher proves a hook-set `ContextVar` does not reach the caller; the caller forwards
