@@ -1,0 +1,45 @@
+{
+ "capability_hash": "sha256:bd573abc392b4c03dc3cc6e74b7f3dd30b194e4c76108dca0e0a018a9ce632c7",
+ "checks": [
+  {
+   "id": "experiment_lease",
+   "status": "pass"
+  },
+  {
+   "id": "hook_timeout_dispatch",
+   "status": "pass"
+  },
+  {
+   "id": "observer_lifecycle",
+   "status": "pass"
+  },
+  {
+   "id": "older_engine_compatibility",
+   "status": "pass"
+  },
+  {
+   "id": "request_neutrality",
+   "status": "pass"
+  },
+  {
+   "id": "select_context_session_id",
+   "status": "pass"
+  },
+  {
+   "id": "structured_status",
+   "status": "pass"
+  },
+  {
+   "id": "trace_dir_binding",
+   "status": "pass"
+  }
+ ],
+ "contract_version": "1.0.0",
+ "host_build": "git:1006cfb36088097042bb35d57e3b3b419b788f64",
+ "probe_id": "sha256:b93aab41b33286c84b25ed8d42e7ce5f69fbe61e93c4a1e07799fc5d539bba77",
+ "request_after_sha256": "sha256:31af9b29a5bd25973e0278b6937aedb498bd3dcb4b9508b71d26c1da057743d0",
+ "request_before_sha256": "sha256:31af9b29a5bd25973e0278b6937aedb498bd3dcb4b9508b71d26c1da057743d0",
+ "result": "pass",
+ "schema": "ctxvm-host-capability-probe/v1",
+ "tested_at": "2026-11-29T15:23:39.298Z"
+}

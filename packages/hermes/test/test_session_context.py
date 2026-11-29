@@ -1,0 +1,459 @@
+"""Contract tests for `ctxvm-session-context/v1`, capabilities and the capability probe (Step 1)."""
+
+import json
+import sys
+import unittest
+from pathlib import Path
+
+_HERMES = Path(__file__).resolve().parents[1]
+for path in (str(_HERMES), str(_HERMES / "src"), str(_HERMES / "live")):
+    if path not in sys.path:
+        sys.path.insert(0, path)
+
+# The plugin's own suite runs without the Hermes host: install the ABC it imports.
+if "agent.context_engine" not in sys.modules:
+    import types
+    from abc import ABC, abstractmethod
+
+    _agent = types.ModuleType("agent")
+    _agent.__path__ = []
+    _ce = types.ModuleType("agent.context_engine")
+
+    class _Host(ABC):
+        last_prompt_tokens = last_completion_tokens = last_total_tokens = 0
+        threshold_tokens = context_length = compression_count = 0
+        threshold_percent = 0.75
+        protect_first_n = 3
+        protect_last_n = 6
+        emit_automatic_compaction_status = True
+
+        @property
+        @abstractmethod
+        def name(self): ...
+
+        @abstractmethod
+        def update_from_response(self, usage): ...
+
+        @abstractmethod
+        def should_compress(self, prompt_tokens=None): ...
+
+        @abstractmethod
+        def compress(self, messages, current_tokens=None, focus_topic=None, force=False,
+                     memory_context=""): ...
+
+        def select_context(self, request_messages, **kwargs):
+            return None
+
+    _ce.ContextEngine = _Host
+    sys.modules["agent"] = _agent
+    sys.modules["agent.context_engine"] = _ce
+
+from live import session_context as sc
+
+CONFIG_HASH = "sha256:" + "0" * 64
+
+
+def context(**over):
+    value = {
+        "schema": sc.SESSION_CONTEXT_SCHEMA,
+        "session_id": "sess-1",
+        "profile_id": "default",
+        "run_id": None,
+        "generation": 1,
+        "fencing_token": None,
+        "effective_config_hash": CONFIG_HASH,
+    }
+    value.update(over)
+    return value
+
+
+def capability(**over):
+    value = {
+        "schema": sc.HOST_CAPABILITIES_SCHEMA,
+        "host_build": "git:" + "a" * 40,
+        "contract_version": "1.0.0",
+        "resolved_at": "2026-11-29T12:00:00.000Z",
+        "select_context_session_id": "supported",
+        "hook_timeout_ms": 30000,
+        "hook_dispatch_mode": "bounded_worker",
+        "trace_dir_binding": "supported",
+        "observer_lifecycle": "supported",
+        "structured_status": "unknown",
+        "experiment_lease": "unsupported",
+    }
+    value.update(over)
+    return value
+
+
+def checks(status="pass"):
+    return [{"id": name, "status": status} for name in sc.PROBE_CHECK_IDS]
+
+
+class SessionContextValueTests(unittest.TestCase):
+    def test_exact_field_set_and_round_trip(self):
+        parsed = sc.parse_session_context(context())
+        assert parsed is not None
+        self.assertEqual(set(parsed.as_dict()), {
+            "schema", "session_id", "profile_id", "run_id", "generation", "fencing_token",
+            "effective_config_hash"})
+        self.assertEqual(sc.canonical_session_context(parsed), context())
+
+    def test_field_set_is_exact(self):
+        self.assertIsNone(sc.parse_session_context(context(extra=1)))
+        missing = context()
+        missing.pop("generation")
+        self.assertIsNone(sc.parse_session_context(missing))
+        self.assertIsNone(sc.parse_session_context("not a mapping"))
+        self.assertIsNone(sc.parse_session_context(None))
+
+    def test_schema_const(self):
+        self.assertIsNone(sc.parse_session_context(context(schema="ctxvm-session-context/v2")))
+
+    def test_generation_and_fencing_bounds(self):
+        for good in (1, 2 ** 63 - 1):
+            self.assertIsNotNone(sc.parse_session_context(context(generation=good)))
+        for bad in (0, -1, 2 ** 63, True, False, 1.0, "1", None):
+            self.assertIsNone(sc.parse_session_context(context(generation=bad)), bad)
+
+    def test_lease_binding_consistency(self):
+        run = "sha256:" + "b" * 32
+        self.assertIsNone(sc.parse_session_context(context(run_id=run)))
+        self.assertIsNone(sc.parse_session_context(context(fencing_token=1)))
+        ok = context(run_id=run, fencing_token=2 ** 63 - 1)
+        self.assertIsNotNone(sc.parse_session_context(ok))
+        for bad in (0, -1, 2 ** 63, True, "1"):
+            self.assertIsNone(sc.parse_session_context(context(run_id=run, fencing_token=bad)), bad)
+
+    def test_run_id_grammar(self):
+        for bad in ("sha256:" + "b" * 31, "sha256:" + "B" * 32, "b" * 32, 7):
+            self.assertIsNone(sc.parse_session_context(context(run_id=bad, fencing_token=1)), bad)
+
+    def test_config_hash_grammar(self):
+        for bad in ("sha256:" + "0" * 63, "0" * 64, None, 1):
+            self.assertIsNone(sc.parse_session_context(context(effective_config_hash=bad)), bad)
+
+    def test_id_normalization_is_nfc(self):
+        decomposed = "e\u0301"
+        parsed = sc.parse_session_context(context(session_id=decomposed))
+        assert parsed is not None
+        self.assertEqual(parsed.session_id, "\u00e9")
+
+    def test_id_boundaries(self):
+        self.assertIsNotNone(sc.parse_session_context(context(profile_id="a" * 256)))
+        self.assertIsNone(sc.parse_session_context(context(profile_id="a" * 257)))
+        self.assertIsNone(sc.parse_session_context(context(profile_id="")))
+        # 256 UTF-8 bytes, not 256 code points.
+        self.assertIsNone(sc.parse_session_context(context(profile_id="\u00e9" * 129)))
+
+    def test_id_rejections(self):
+        for bad in (" a", "a ", "a/b", "a\\b", ".", "..", "a\x00b", "a\nb", 7, None, b"a",
+                    "a\ud800"):
+            self.assertIsNone(sc.normalize_context_id(bad), repr(bad))
+            self.assertIsNone(sc.parse_session_context(context(session_id="ok", profile_id=bad)) if bad != "ok"
+                              else None)
+
+    def test_canonical_bytes_and_digest_vectors(self):
+        value = {"a": 1, "b": [True, None], "z": "\u00e4"}
+        self.assertEqual(sc.canonical_json_bytes(value), b'{"a":1,"b":[true,null],"z":"\xc3\xa4"}')
+        self.assertEqual(
+            sc.digest(value),
+            "sha256:0ce0693c2b376460fe81e2944ea8977c30788526076cc9cd168f76824968a018")
+
+    def test_canonical_form_rejects_floats_and_non_string_keys(self):
+        with self.assertRaises(sc.SessionContextError):
+            sc.canonical_json_bytes({"a": 1.5})
+        with self.assertRaises(sc.SessionContextError):
+            sc.canonical_json_bytes({1: "a"})
+
+    def test_session_key_and_context_hash_vectors(self):
+        parsed = sc.parse_session_context(context())
+        self.assertEqual(sc.session_key(parsed),
+                         "sha256:bc05fe5e009e8ee2ee1fe29bfba101c9f32577d9ad165f495fe4a635996fa539")
+        self.assertEqual(sc.session_context_hash(parsed),
+                         "sha256:d95585f08febb80fdfa413f75f726dff855f58ec1e6cdb37f5b89732b5932087")
+
+    def test_context_hash_binds_every_field(self):
+        base = sc.session_context_hash(context())
+        variants = [context(run_id="sha256:" + "b" * 32, fencing_token=1),
+                    context(generation=2), context(effective_config_hash="sha256:" + "1" * 64),
+                    context(session_id="sess-2"), context(profile_id="other")]
+        hashes = {base} | {sc.session_context_hash(item) for item in variants}
+        self.assertEqual(len(hashes), 1 + len(variants))
+        # A tampered stored hash is visible as a different context hash, never repaired.
+        tampered = sc.parse_session_context(context(effective_config_hash="sha256:" + "1" * 64))
+        self.assertNotEqual(sc.session_context_hash(tampered), base)
+
+    def test_validate_generation(self):
+        parsed = sc.parse_session_context(context(generation=7))
+        self.assertTrue(sc.validate_generation(parsed, 7))
+        self.assertFalse(sc.validate_generation(parsed, 8))
+        self.assertFalse(sc.validate_generation(parsed, None))
+        self.assertFalse(sc.validate_generation(parsed, True))
+        self.assertFalse(sc.validate_generation(None, 7))
+
+
+class EffectiveConfigTests(unittest.TestCase):
+    def values(self, **over):
+        value = {
+            "session_context_schema": sc.SESSION_CONTEXT_SCHEMA,
+            "host_capability_schema": sc.HOST_CAPABILITIES_SCHEMA,
+            "resolver_version": sc.RESOLVER_VERSION,
+            "host_build": "git:" + "a" * 40,
+            "plugin_version": "0.13.42",
+            "profile_id": "default",
+            "engine": "ctxvm",
+            "budget_tokens": 32000,
+            "selection_mode": "fresh",
+            "shadow_selection": False,
+            "stub_mode": "off",
+            "trace_dir_id": "sha256:" + "b" * 64,
+            "hook_timeout_ms": 30000,
+            "hook_dispatch_mode": "bounded_worker",
+            "fallback_provider_digest": None,
+            "fallback_model_digest": None,
+        }
+        value.update(over)
+        return value
+
+    def test_exact_fields_and_order(self):
+        ordered = sc.parse_effective_config_values(self.values())
+        assert ordered is not None
+        self.assertEqual(tuple(ordered), sc.EFFECTIVE_CONFIG_FIELDS)
+        self.assertEqual(len(ordered), 16)
+
+    def test_hash_is_stable_and_order_independent(self):
+        first = sc.effective_config_hash(self.values())
+        second = sc.effective_config_hash(dict(reversed(list(self.values().items()))))
+        assert first is not None and second is not None
+        self.assertEqual(first, second)
+        self.assertRegex(first, r"^sha256:[0-9a-f]{64}$")
+        self.assertNotEqual(first, sc.effective_config_hash(self.values(budget_tokens=1)))
+
+    def test_value_rejections(self):
+        for over in ({"budget_tokens": 0}, {"budget_tokens": 2 ** 31}, {"budget_tokens": True},
+                     {"selection_mode": "later"}, {"engine": "other"}, {"shadow_selection": 1},
+                     {"stub_mode": "on"}, {"hook_timeout_ms": -1}, {"hook_timeout_ms": 2 ** 31},
+                     {"hook_dispatch_mode": "thread"}, {"resolver_version": "1.0"},
+                     {"host_build": "git:" + "A" * 40}, {"trace_dir_id": None},
+                     {"fallback_provider_digest": "sha256:" + "c" * 63}):
+            self.assertIsNone(sc.parse_effective_config_values(self.values(**over)), over)
+        missing = self.values()
+        missing.pop("budget_tokens")
+        self.assertIsNone(sc.parse_effective_config_values(missing))
+
+
+class CapabilityAndProbeTests(unittest.TestCase):
+    def test_capability_object_exact(self):
+        self.assertIsNotNone(sc.parse_host_capabilities(capability()))
+        self.assertIsNone(sc.parse_host_capabilities(capability(extra=1)))
+        self.assertIsNone(sc.parse_host_capabilities(capability(select_context_session_id="yes")))
+        self.assertIsNone(sc.parse_host_capabilities(capability(hook_timeout_ms=2 ** 31)))
+        self.assertIsNone(sc.parse_host_capabilities(capability(hook_timeout_ms=True)))
+        self.assertIsNone(sc.parse_host_capabilities(capability(resolved_at="2026-11-29T12:00:00Z")))
+        self.assertIsNone(sc.parse_host_capabilities(capability(host_build="a" * 40)))
+
+    def test_capability_hash_binds_matrix_but_not_resolved_at(self):
+        base = sc.capability_hash(capability())
+        self.assertEqual(base, sc.capability_hash(capability(
+            resolved_at="2026-11-29T12:00:01.000Z")))
+        self.assertNotEqual(base, sc.capability_hash(capability(structured_status="supported")))
+
+    def test_probe_pass_and_determinism(self):
+        first = sc.build_capability_probe(capability(), checks(), b"REQUEST", b"REQUEST",
+                                          "2026-11-29T12:00:01.000Z")
+        second = sc.build_capability_probe(capability(), checks(), b"REQUEST", b"REQUEST",
+                                           "2026-11-29T12:00:02.000Z")
+        self.assertEqual(first["result"], "pass")
+        self.assertEqual(first["probe_id"], second["probe_id"])
+        self.assertEqual(first["request_before_sha256"], first["request_after_sha256"])
+        self.assertEqual(first["capability_hash"], sc.capability_hash(capability()))
+        self.assertIsNotNone(sc.parse_capability_probe(first))
+
+    def test_probe_fails_on_request_mutation_or_a_failed_check(self):
+        mutated = sc.build_capability_probe(capability(), checks(), b"REQUEST", b"REQUEST-X",
+                                            "2026-11-29T12:00:01.000Z")
+        self.assertEqual(mutated["result"], "fail")
+        self.assertIsNotNone(sc.parse_capability_probe(mutated))
+        failed = sc.build_capability_probe(capability(), checks("fail"), b"R", b"R",
+                                           "2026-11-29T12:00:01.000Z")
+        self.assertEqual(failed["result"], "fail")
+
+    def test_probe_checks_are_mandatory_and_sorted(self):
+        probe = sc.build_capability_probe(capability(), list(reversed(checks())), b"R", b"R",
+                                          "2026-11-29T12:00:01.000Z")
+        ids = [entry["id"] for entry in probe["checks"]]
+        self.assertEqual(ids, sorted(sc.PROBE_CHECK_IDS))
+        self.assertEqual(len(ids), 8)
+        for bad in (checks()[:-1], checks() + [checks()[0]], [{"id": "request_neutrality"}]):
+            with self.assertRaises(sc.SessionContextError):
+                sc.build_capability_probe(capability(), bad, b"R", b"R", "2026-11-29T12:00:01.000Z")
+
+    def test_emitted_probe_tampering_is_rejected(self):
+        probe = sc.build_capability_probe(capability(), checks(), b"R", b"R",
+                                          "2026-11-29T12:00:01.000Z")
+        for key, value in (("probe_id", "sha256:" + "0" * 64),
+                           ("result", "fail"), ("capability_hash", "sha256:" + "1" * 64),
+                           ("checks", [])):
+            tampered = dict(probe)
+            tampered[key] = value
+            self.assertIsNone(sc.parse_capability_probe(tampered), key)
+        self.assertIsNone(sc.parse_capability_probe({**probe, "extra": 1}))
+        self.assertIsNone(sc.parse_capability_probe(json.loads(json.dumps({**probe, "result": "fail"}))))
+
+
+class RuntimeRegistryTests(unittest.TestCase):
+    """The plugin's explicit `register_session_context` CAS and emission validation (§2.1)."""
+
+    def setUp(self):
+        import tempfile
+        import types
+        from live import context_engine as ce
+        self.ce = ce
+        ce.clear_all_session_contexts()
+        self.home = tempfile.mkdtemp(prefix="ctxvm-ctx-home-")
+        self._saved_policy = getattr(ce, "_POLICY_MOD", None)
+        policy = {"engine": "ctxvm", "budget": 24000, "budgetSource": "settings",
+                  "profile": "w8-shadow", "arm": "paged", "home": self.home,
+                  "selectionMode": "fresh", "selectionModeSource": "default",
+                  "stubDropped": "off", "stubDroppedSource": "default",
+                  "shadowSelection": False, "shadowSelectionSource": "default"}
+        ce._POLICY_MOD = types.SimpleNamespace(policy=lambda: dict(policy))
+
+    def tearDown(self):
+        self.ce.clear_all_session_contexts()
+        if self._saved_policy is None:
+            if hasattr(self.ce, "_POLICY_MOD"):
+                del self.ce._POLICY_MOD
+        else:
+            self.ce._POLICY_MOD = self._saved_policy
+
+    def ctx(self, **over):
+        over.setdefault("generation", 1)
+        return context(**over)
+
+    def test_register_absent_is_accepted(self):
+        self.assertEqual(self.ce.register_session_context(self.ctx()), "registered")
+        self.assertEqual(self.ce.current_session_context("sess-1")["generation"], 1)
+
+    def test_register_identical_is_idempotent(self):
+        self.ce.register_session_context(self.ctx())
+        self.assertEqual(self.ce.register_session_context(self.ctx()), "idempotent")
+
+    def test_register_higher_generation_replaces(self):
+        self.ce.register_session_context(self.ctx(generation=1))
+        self.assertEqual(self.ce.register_session_context(self.ctx(generation=2)), "replaced")
+        self.assertEqual(self.ce.current_session_context("sess-1")["generation"], 2)
+
+    def test_register_lower_generation_is_stale(self):
+        self.ce.register_session_context(self.ctx(generation=2))
+        with self.assertRaises(self.ce.SessionContextRejected) as caught:
+            self.ce.register_session_context(self.ctx(generation=1))
+        self.assertEqual(caught.exception.reason, "stale_session_context")
+
+    def test_register_same_generation_conflict(self):
+        self.ce.register_session_context(self.ctx(generation=2))
+        with self.assertRaises(self.ce.SessionContextRejected) as caught:
+            self.ce.register_session_context(self.ctx(generation=2,
+                                                     effective_config_hash="sha256:" + "1" * 64))
+        self.assertEqual(caught.exception.reason, "session_context_conflict")
+
+    def test_register_malformed_fails_closed(self):
+        for bad in (None, {}, {**self.ctx(), "generation": True}, "ctx"):
+            with self.assertRaises(self.ce.SessionContextRejected) as caught:
+                self.ce.register_session_context(bad)
+            self.assertEqual(caught.exception.reason, "malformed_session_context")
+        self.assertIsNone(self.ce.current_session_context("sess-1"))
+
+    def test_select_context_does_not_register(self):
+        engine = self.ce.build_engine(v_budget=24000)
+        engine.select_context(_messages(), session_id="sess-1", session_context=self.ctx())
+        self.assertIsNone(self.ce.current_session_context("sess-1"))
+
+    def test_emission_delivers_the_registered_context_only(self):
+        engine = self.ce.build_engine(v_budget=24000)
+        self.ce.register_session_context(self.ctx())
+        seen = {"plan": [], "evict": []}
+
+        def plan(payload, session_id=None, session_context=None):
+            seen["plan"].append(session_context)
+
+        def evict(payload, session_id=None, session_context=None):
+            seen["evict"].append(session_context)
+
+        engine.set_observer("sess-1", evict, plan)
+        engine.select_context(_messages(), session_id="sess-1", session_context=self.ctx())
+        self.assertTrue(seen["evict"], "a dropping selection must reach the eviction callback")
+        for received in seen["plan"] + seen["evict"]:
+            self.assertIsNotNone(received)
+            self.assertEqual(received["generation"], 1)
+            self.assertEqual(received["schema"], "ctxvm-session-context/v1")
+
+    def test_emission_without_registration_names_nothing(self):
+        engine = self.ce.build_engine(v_budget=24000)
+        seen = []
+        engine.set_observer("sess-1",
+                            lambda p, session_id=None, session_context=None: seen.append(session_context),
+                            lambda p, session_id=None, session_context=None: seen.append(session_context))
+        engine.select_context(_messages(), session_id="sess-1", session_context=self.ctx(generation=3))
+        self.assertTrue(seen)
+        self.assertTrue(all(item is None for item in seen))
+
+    def test_emission_with_stale_generation_delivers_nothing(self):
+        engine = self.ce.build_engine(v_budget=24000)
+        self.ce.register_session_context(self.ctx(generation=2))
+        seen = []
+        engine.set_observer("sess-1",
+                            lambda p, session_id=None, session_context=None: seen.append(session_context),
+                            lambda p, session_id=None, session_context=None: seen.append(session_context))
+        engine.select_context(_messages(), session_id="sess-1", session_context=self.ctx(generation=1))
+        self.assertTrue(seen)
+        self.assertTrue(all(item is None for item in seen))
+
+    def test_control_shadow_emission_delivers_the_context(self):
+        engine = self.ce.build_engine(v_budget=24000)
+        self.ce.register_session_context(self.ctx())
+        seen = []
+        engine.set_observer("sess-1", lambda p: None,
+                            lambda p, session_id=None, session_context=None: seen.append(session_context))
+        engine._emit_shadow_plan(_messages(), {"engine": "compressor", "home": "/nonexistent"},
+                                 applied=False, session_id="sess-1", session_context=self.ctx())
+        self.assertTrue(seen)
+        self.assertEqual(seen[0]["generation"], 1)
+
+    def test_clear_session_context(self):
+        self.ce.register_session_context(self.ctx())
+        self.assertTrue(self.ce.clear_session_context("sess-1"))
+        self.assertIsNone(self.ce.current_session_context("sess-1"))
+        self.assertFalse(self.ce.clear_session_context("sess-1"))
+
+
+def _messages():
+    messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": "go"}]
+    for index in range(10):
+        messages.append({"role": "assistant", "content": "", "tool_calls": [{
+            "id": f"c{index}", "type": "function",
+            "function": {"name": "read_file", "arguments": json.dumps({"path": f"n/f{index}.md"})}}]})
+        messages.append({"role": "tool", "content": f"f{index}" + "." * 20000,
+                         "tool_call_id": f"c{index}"})
+    return messages
+
+
+class ConfigFactsTests(unittest.TestCase):
+    def test_engine_facts_are_the_contract_values(self):
+        from live import context_engine as ce
+        import live
+        facts = ce.build_engine(v_budget=24000).ctxvm_config_facts()
+        self.assertEqual(set(facts), {"plugin_version", "engine", "budget_tokens",
+                                      "selection_mode", "shadow_selection", "stub_mode",
+                                      "trace_dir_id"})
+        self.assertEqual(facts["plugin_version"], live.PLUGIN_VERSION)
+        self.assertEqual(facts["plugin_version"], ce.PLUGIN_VERSION)
+        self.assertEqual(facts["engine"], "compressor")  # no policy in this process
+        self.assertEqual(facts["selection_mode"], "fresh")
+        self.assertIsInstance(facts["shadow_selection"], bool)
+        self.assertIn(facts["stub_mode"], ("off", "recoverable"))
+        self.assertRegex(facts["trace_dir_id"], r"^sha256:[0-9a-f]{64}$")
+
+
+if __name__ == "__main__":
+    unittest.main()

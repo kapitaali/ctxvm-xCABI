@@ -96,7 +96,7 @@ from uc3_planner import UC3Planner
 
 # Bumped whenever the adapter's wire behaviour changes. Written into every
 # .meta.json so a stale in-process copy is identifiable from its output alone.
-PLUGIN_VERSION = "0.13.41"
+PLUGIN_VERSION = "0.13.42"
 
 # --- KIT-1 sidecar + witness canonicalization (09-plugin-parity.md §3, §5) ----
 # Both flush paths build .meta.json through _canon_meta so the harnesses emit
@@ -1695,6 +1695,15 @@ def register(ctx) -> None:
         _stamp_environment(kwargs)
         stats["session_starts"] += 1
         _witness(f"session_start identity={identity_from_payload(kwargs)}")
+        # Step 1: the host's immutable SessionContext is registered BEFORE any observer exists for
+        # this session (owner-routed §2.1). Malformed/stale/foreign contexts fail closed here.
+        _raw_context = kwargs.get("session_context")
+        if _raw_context is not None:
+            try:
+                from context_engine import register_session_context
+                register_session_context(_raw_context)
+            except Exception as _exc:  # noqa: BLE001 - registration must never break a session
+                _swallow("session_context_register", _exc)
         features = _features()
         vm = _ensure_plugin()
         if vm is not None:
@@ -1914,8 +1923,8 @@ def register(ctx) -> None:
         try:
             _flush_traces()
         finally:
-            # Observer cleanup runs even when the flush raises: the session is over either way, and a
-            # retained callback would outlive it (review 2026-11-29 §5).
+            # Observer and SessionContext cleanup run even when the flush raises: the session is over
+            # either way, and a retained callback or context would outlive it (review 2026-11-29 §5).
             _sid = _normalize_session_id(kwargs.get("session_id", ""))
             _engine = _state().get("engine_obj")
             if _sid and _engine is not None and hasattr(_engine, "clear_observer"):
@@ -1923,6 +1932,12 @@ def register(ctx) -> None:
                     _engine.clear_observer(_sid)
                 except Exception as _exc:  # noqa: BLE001 - cleanup must never break a turn
                     _swallow("clear_observer", _exc)
+            if _sid:
+                try:
+                    from context_engine import clear_session_context
+                    clear_session_context(_sid)
+                except Exception as _exc:  # noqa: BLE001 - cleanup must never break a turn
+                    _swallow("clear_session_context", _exc)
         for uc in _enabled_stubs(features):
             uc.on_session_end(kwargs)
 
@@ -2464,13 +2479,17 @@ def register(ctx) -> None:
                     try:
                         _emit = engine._emit_shadow_plan
                         try:
-                            _takes_session = "session_id" in inspect.signature(_emit).parameters
+                            _params = inspect.signature(_emit).parameters
+                            _takes_session = "session_id" in _params
+                            _takes_context = "session_context" in _params
                         except (TypeError, ValueError):
-                            _takes_session = False
+                            _takes_session = _takes_context = False
+                        _emit_kwargs: dict[str, Any] = {}
                         if _takes_session:
-                            _emit(request_messages, pol, applied=False, session_id=_sid)
-                        else:  # an engine copy older than per-session routing
-                            _emit(request_messages, pol, applied=False)
+                            _emit_kwargs["session_id"] = _sid
+                        if _takes_context:
+                            _emit_kwargs["session_context"] = kwargs.get("session_context")
+                        _emit(request_messages, pol, applied=False, **_emit_kwargs)
                     except Exception as _exc:  # noqa: BLE001 - fail-open
                         _swallow("shadow_pre_api_request", _exc)
             _maybe_write_through(vm, stats)
@@ -2576,6 +2595,11 @@ def register(ctx) -> None:
                     engine.clear_all_observers()
                 except Exception as _exc:  # noqa: BLE001 - unload must not raise
                     _swallow("clear_all_observers", _exc)
+            try:
+                from context_engine import clear_all_session_contexts
+                clear_all_session_contexts()
+            except Exception as _exc:  # noqa: BLE001 - unload must not raise
+                _swallow("clear_all_session_contexts", _exc)
 
     ctx.on_unload(_unload)
 

@@ -78,6 +78,14 @@ import re
 from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, List, Optional, Set, Tuple
 
+# Bumped with the adapter's wire behaviour; the host's effective-config hash includes it.
+PLUGIN_VERSION = "0.13.42"
+
+try:  # package import (`live.context_engine`)
+    from . import session_context as _session_context
+except ImportError:  # flat import (the test suite puts `live/` itself on sys.path)
+    import session_context as _session_context  # type: ignore[no-redef]
+
 try:  # host ABC, present inside hermes; absent in the plugin's own test suite
     from agent.context_engine import ContextEngine  # type: ignore
 
@@ -302,6 +310,78 @@ _OBSERVERS: Dict[str, Dict[str, Any]] = {}
 _LEGACY_OBSERVER: Dict[str, Any] = {"cb": None, "plan": None}
 # Older readers refer to the unnamed slot as OBSERVER; it is no longer a routing fallback.
 OBSERVER: Dict[str, Any] = _LEGACY_OBSERVER
+# `ctxvm-session-context/v1` registrations, keyed by normalized session id. `register_session_context`
+# is the ONE writer (the §2.1 compare-and-swap); selection/emission only validate against it.
+_SESSION_CONTEXTS: Dict[str, Dict[str, Any]] = {}
+
+
+class SessionContextRejected(ValueError):
+    """A runtime registration or emission rejected by the Step 1 contract, with a finite reason."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def register_session_context(context: Any) -> str:
+    """Register a validated `ctxvm-session-context/v1` for its session (idempotent CAS).
+
+    Returns ``registered``, ``replaced`` or ``idempotent``; raises `SessionContextRejected` for a
+    malformed context, a foreign identity, a stale generation or a same-generation conflict. The
+    durable generation high-water mark belongs to the host; this registry is runtime-only.
+    """
+    parsed = _session_context.parse_session_context(context)
+    if parsed is None:
+        raise SessionContextRejected("malformed_session_context")
+    core = _session_context.canonical_json_bytes(parsed.as_dict())
+    entry = _SESSION_CONTEXTS.get(parsed.session_id)
+    if entry is None:
+        _SESSION_CONTEXTS[parsed.session_id] = {"context": parsed, "core": core,
+                                                "generation": parsed.generation}
+        return "registered"
+    if entry["core"] == core:
+        return "idempotent"
+    if (entry["context"].session_id != parsed.session_id
+            or entry["context"].profile_id != parsed.profile_id):
+        raise SessionContextRejected("foreign_session_context")
+    if parsed.generation < entry["generation"]:
+        raise SessionContextRejected("stale_session_context")
+    if parsed.generation == entry["generation"]:
+        raise SessionContextRejected("session_context_conflict")
+    _SESSION_CONTEXTS[parsed.session_id] = {"context": parsed, "core": core,
+                                            "generation": parsed.generation}
+    return "replaced"
+
+
+def current_session_context(session_id: Any) -> Optional[Any]:
+    sid = normalize_session_id(session_id)
+    entry = _SESSION_CONTEXTS.get(sid) if sid is not None else None
+    return dict(entry["context"].as_dict()) if entry is not None else None
+
+
+def validate_session_context(session_id: Any, context: Any) -> Optional[Any]:
+    """The registered context this emission may name, or ``None`` (fail closed, never register)."""
+    sid = normalize_session_id(session_id)
+    if sid is None or context is None:
+        return None
+    parsed = _session_context.parse_session_context(context)
+    if parsed is None or parsed.session_id != sid:
+        return None
+    entry = _SESSION_CONTEXTS.get(sid)
+    if entry is None or entry["core"] != _session_context.canonical_json_bytes(parsed.as_dict()):
+        return None
+    return parsed
+
+
+def clear_session_context(session_id: Any) -> bool:
+    sid = normalize_session_id(session_id)
+    return _SESSION_CONTEXTS.pop(sid, None) is not None if sid is not None else False
+
+
+def clear_all_session_contexts() -> int:
+    count = len(_SESSION_CONTEXTS)
+    _SESSION_CONTEXTS.clear()
+    return count
 
 
 def normalize_session_id(value: Any) -> Optional[str]:
@@ -321,16 +401,29 @@ def normalize_session_id(value: Any) -> Optional[str]:
 
 
 def _deliver(callback: Callable[..., Any], payload: Dict[str, Any],
-             session_id: Optional[str] = None) -> None:
-    """Call an observer with the session it was emitted for; one-arg callbacks keep working."""
+             session_id: Optional[str] = None,
+             session_context: Optional[Any] = None) -> None:
+    """Call an observer with the session (and validated context) it was emitted for.
+
+    One-arg and `session_id`-only callbacks keep working; ``session_context`` is passed only to a
+    callback that declares it, and never guessed from a closure.
+    """
     try:
         params = inspect.signature(callback).parameters
         accepts_session = ("session_id" in params
                            or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()))
+        accepts_context = ("session_context" in params
+                           or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()))
     except (TypeError, ValueError):  # builtins, C callables, unusual wrappers
         accepts_session = False
+        accepts_context = False
+    kwargs: Dict[str, Any] = {}
     if accepts_session:
-        callback(payload, session_id=session_id)
+        kwargs["session_id"] = session_id
+    if accepts_context and session_context is not None:
+        kwargs["session_context"] = session_context.as_dict()
+    if kwargs:
+        callback(payload, **kwargs)
     else:
         callback(payload)
 # Two channels on purpose. `cb` reports EVICTIONS and stays silent on a no-op (L7, pinned by a test);
@@ -500,14 +593,47 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
                                ) -> Tuple[List[Dict[str, Any]], int]:
         return messages, 0  # preregistered no-op (§4): all selection lives here
 
+    # ---- Step 1 effective-config facts -----------------------------------------
+
+    def ctxvm_config_facts(self) -> Dict[str, Any]:
+        """The engine-owned values of the B.5 effective-config array, for the host to hash.
+
+        The host never trusts these as identity: it validates them, fills the host-owned values
+        and hashes the ordered array into `effective_config_hash` of the SessionContext.
+        """
+        try:
+            pol = _policy_module().policy()
+        except Exception:  # noqa: BLE001 - outside a session: report the shipped defaults
+            pol = None
+        pol = pol if isinstance(pol, dict) else {}
+        engine = pol.get("engine") if pol.get("engine") in ("ctxvm", "compressor") else "compressor"
+        budget = pol.get("budget") if isinstance(pol.get("budget"), int) else self._v_budget
+        if isinstance(budget, bool) or not isinstance(budget, int) or not 1 <= budget <= 2 ** 31 - 1:
+            budget = self._v_budget
+        trace_dir = os.environ.get("CTXVM_TRACE_DIR") or str(
+            (Path(os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local" / "state"))
+             / "ctxvm" / "traces"))
+        return {
+            "plugin_version": PLUGIN_VERSION,
+            "engine": engine,
+            "budget_tokens": budget,
+            "selection_mode": self._selection_mode if self._selection_mode in ("fresh", "stable") else "fresh",
+            "shadow_selection": bool(self._shadow_selection),
+            "stub_mode": self._stub_dropped if self._stub_dropped in ("off", "recoverable") else "off",
+            "trace_dir_id": _session_context.digest(os.path.abspath(trace_dir)),
+        }
+
     # ---- the selection seam (§3.3) ---------------------------------------------
 
     def _emit_shadow_plan(self, messages: List[Dict[str, Any]], pol: Dict[str, Any],
-                          applied: bool, session_id: Any = _UNSET) -> None:
+                          applied: bool, session_id: Any = _UNSET,
+                          session_context: Any = None) -> None:
         """Counterfactual keep-law plan for a CONTROL session. Uses a fresh
         short-lived engine: no live page/pin mutation, no request change. The
         observer receives a shadow payload; the live return stays None."""
         try:
+            valid_context = validate_session_context(
+                session_id if isinstance(session_id, str) else None, session_context)
             budget = pol.get("budget") if isinstance(pol.get("budget"), int) else self._v_budget
             shadow = CtxvmFaultPinEngine(
                 v_budget=budget, protect_first_n=self._protect_first_n,
@@ -550,7 +676,7 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
                 trigger=None, callIndex=len(CALL_LOG))
             plan_cb = self._observer_for("plan", session_id)
             if plan_cb is not None:
-                _deliver(plan_cb, payload, session_id)
+                _deliver(plan_cb, payload, session_id, session_context=valid_context)
         except Exception:  # noqa: BLE001 - shadow observation must never break a turn
             pass
 
@@ -562,6 +688,7 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
         incoming_message: Optional[Dict[str, Any]] = None,
         budget_tokens: int = 0,
         session_id: Any = _UNSET,
+        session_context: Any = None,
     ) -> Optional[List[Dict[str, Any]]]:
         """Per-request resident-set replacement (§3.3 item 2). Returns None to
         leave the request byte-identical; the returned list is request-only.
@@ -605,6 +732,10 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
         except Exception:  # noqa: BLE001 - outside the host: treat as control, never as treatment
             pol = None
         self._last_policy = pol
+        # Step 1: a context names state only when it matches the ONE runtime registration for this
+        # session. `select_context` validates and never registers (owner-routed §2.1).
+        valid_context = validate_session_context(
+            session_id if isinstance(session_id, str) else None, session_context)
         if pol is not None:
             _home = pol.get("home") or ""
             _real_home = bool(_home) and __import__("os").path.isdir(_home)
@@ -634,7 +765,8 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
                     pass
                 if self._shadow_selection:
                     self._emit_shadow_plan(request_messages, pol, applied=False,
-                                           session_id=session_id)
+                                           session_id=session_id,
+                                           session_context=valid_context)
                 return None
             # A budget given to the constructor is the caller's decision (the test suite uses tiny
             # ones to exercise the laws), and a policy whose home does not exist is not a session
@@ -759,7 +891,8 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
                                       selectionHash=self._selection_hash(dropped, repositioned, units),
                                       trigger=(trigger or ("held" if self._selection_mode == "stable"
                                                            else None)),
-                                      callIndex=len(CALL_LOG)), session_id)
+                                      callIndex=len(CALL_LOG)), session_id,
+                         session_context=valid_context)
         except Exception:  # noqa: BLE001 - reporting must never break a selection
             pass
         try:
@@ -854,7 +987,7 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
                     # turn and the total by 31 %, and both residuals come from that aggregation.
                     "beforeTokens": sum(_tokens_for(m) for m in request_messages),
                     "afterTokens": _after,
-                }, session_id)
+                }, session_id, session_context=valid_context)
         except Exception:  # noqa: BLE001 - reporting must never break a selection
             pass
         return assembled
