@@ -661,8 +661,8 @@ class LiveAdapterTests(unittest.TestCase):
         self.assertIn(("hook", "on_session_start"), calls)
         self.assertIn(("hook", "pre_api_request"), calls)
         self.assertIn(("command", "ctxvm-trace"), calls)
-        # cleanup is registered as a lambda inside register(), so __name__ is "<lambda>"
-        self.assertIn(("unload", "<lambda>"), calls)
+        # cleanup is a named function inside register() (it also clears the observer registry)
+        self.assertIn(("unload", "_unload"), calls)
 
     # --- adoption contract (2026-11-01): ON by default, `~` expanded, honest stop ---
 

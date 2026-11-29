@@ -96,7 +96,7 @@ from uc3_planner import UC3Planner
 
 # Bumped whenever the adapter's wire behaviour changes. Written into every
 # .meta.json so a stale in-process copy is identifiable from its output alone.
-PLUGIN_VERSION = "0.13.38"
+PLUGIN_VERSION = "0.13.39"
 
 # --- KIT-1 sidecar + witness canonicalization (09-plugin-parity.md §3, §5) ----
 # Both flush paths build .meta.json through _canon_meta so the harnesses emit
@@ -1245,7 +1245,56 @@ def _live_policy_module() -> Any:
     return _LIVE_POLICY_MOD
 
 
-def _log_session_mismatch(where: str, target: str, origin: Any) -> None:
+def _normalize_session_id(value: Any) -> Optional[str]:
+    """One session-id grammar, shared with the engine: non-empty str, no control characters."""
+    try:
+        from context_engine import normalize_session_id as _norm
+        return _norm(value)
+    except Exception:  # noqa: BLE001 - an engine copy without the helper: apply the same rule here
+        if not isinstance(value, str) or not value:
+            return None
+        if any(ord(ch) < 32 or 127 <= ord(ch) < 160 for ch in value):
+            return None
+        return value
+
+
+# ---- content-free diagnostic vocabulary --------------------------------------
+# Every field of the unresolved-page line is rebuilt from a validated token, never interpolated from
+# the payload. Unknown text becomes an allowlisted marker, so a malicious kind or hash cannot forge a
+# log line or smuggle content (RR-SHADOW-OBSERVER-REVIEW-20261129 §5).
+_UNRESOLVED_REASONS = frozenset({
+    "ok", "no_token_list", "ambiguous_ref", "empty_identity", "no_ref", "identity_mismatch",
+    "invalid_content_hash", "invalid_kind", "ref_not_declared", "invalid_reason",
+})
+_UNRESOLVED_KINDS = frozenset({"file", "tool_result", "summary", "image_ref", "unknown",
+                               "invalid_kind"})
+_DIAG_COUNT_LIMIT = 1_000_000
+_CONTENT_HASH_RE = re.compile(r"sha256:[0-9a-f]{8}")
+
+
+def _diag_reason(value: Any) -> str:
+    return value if isinstance(value, str) and value in _UNRESOLVED_REASONS else "invalid_reason"
+
+
+def _diag_kind(value: Any) -> str:
+    return value if isinstance(value, str) and value in _UNRESOLVED_KINDS else "invalid_kind"
+
+
+def _diag_hash(value: Any) -> str:
+    return value if isinstance(value, str) and _CONTENT_HASH_RE.fullmatch(value) else "invalid_hash"
+
+
+def _diag_count(value: Any) -> str:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0 or value > _DIAG_COUNT_LIMIT:
+        return "invalid_count"
+    return str(value)
+
+
+def _diag_match(value: Any) -> str:
+    return "unknown" if value is None else ("true" if value else "false")
+
+
+def _log_session_mismatch(where: str, target: Any, origin: Any) -> None:
     """Content-free diagnostic: an observer payload reached the wrong session's writer.
 
     The defect this guards is routing, not fixtures: with one engine serving many sessions, a plan
@@ -1261,7 +1310,7 @@ def _log_session_mismatch(where: str, target: str, origin: Any) -> None:
         pass
 
 
-def _write_shadow_record(session_id: str, payload: Dict[str, Any], tracer: Any,
+def _write_shadow_record(session_id: Any, payload: Dict[str, Any], tracer: Any,
                          session_match: Optional[bool] = None) -> None:
     """Append one content-free shadow record under the OPT-IN profile's home.
     Page ids are hashed; no bodies, prompts, answers, arguments or raw refs.
@@ -1298,10 +1347,12 @@ def _write_shadow_record(session_id: str, payload: Dict[str, Any], tracer: Any,
                     # was routed wrong, not that the fixture drifted.
                     raise ValueError(
                         "shadow_page_unresolved "
-                        f"reason={diag.get('reason')} kind={entry.get('kind') or 'unknown'} "
-                        f"hash={content_hash[:15]} candidates={diag.get('exact')} "
-                        f"matches={diag.get('matches')} "
-                        f"session_match={'unknown' if session_match is None else str(bool(session_match)).lower()}")
+                        f"reason={_diag_reason(diag.get('reason'))} "
+                        f"kind={_diag_kind(entry.get('kind'))} "
+                        f"hash={_diag_hash(content_hash)} "
+                        f"candidates={_diag_count(diag.get('exact'))} "
+                        f"matches={_diag_count(diag.get('matches'))} "
+                        f"session_match={_diag_match(session_match)}")
                 page = tracer._declared.get(refs[0])
                 if not isinstance(page, dict):
                     raise ValueError("shadow_page_unresolved reason=ref_not_declared")
@@ -1672,16 +1723,12 @@ def register(ctx) -> None:
             # happens on the next request is recorded in the right capture (one engine, many arms).
             engine = _state().get("engine_obj")
             if engine is not None and hasattr(engine, "set_observer"):
-                _sid = kwargs.get("session_id", "") or ""
+                _sid = _normalize_session_id(kwargs.get("session_id", ""))
                 _vm = vm
-                # Per-session routing: bind THIS task to the session it serves before the host
-                # assembles the request. select_context emits on the same context, so the engine
-                # delivers each plan to this session's observer only (BUG_REPORT, 2026-11-28).
-                if _sid and hasattr(engine, "bind_session"):
-                    try:
-                        engine.bind_session(_sid)
-                    except Exception as _exc:  # noqa: BLE001 - observability never breaks a turn
-                        _swallow("bind_session", _exc)
+                # Named routing only: the host forwards this same id into select_context, and the
+                # engine keys the observers by it. No task-local binding and no unnamed fallback —
+                # the host's default 30 s dispatcher runs hooks on copied-context worker threads
+                # (RR-SHADOW-OBSERVER-REVIEW-20261129 §3-§4).
 
                 def _record_selection(payload, session_id=None, _sid=_sid, _vm=_vm):
                     # `_target` FIRST. 0.13.18/0.13.19 used it fifteen lines before assigning it,
@@ -1689,7 +1736,7 @@ def register(ctx) -> None:
                     # bug class as 0.13.7's unimported Path: an except that hides its own cause.
                     _target = _sid
                     try:
-                        if session_id is not None and _target and session_id != _target:
+                        if not _target or session_id != _target:
                             _log_session_mismatch("record_selection", _target, session_id)
                             return
                         _tr = _vm.tracer_for(_target)
@@ -1755,13 +1802,14 @@ def register(ctx) -> None:
                     # would report whichever session planned last.
                     _target = _sid
                     try:
-                        if session_id is not None and _target and session_id != _target:
+                        _match = bool(_target) and session_id == _target
+                        if not _match:
                             _log_session_mismatch("record_plan", _target, session_id)
                             return
                         if (payload or {}).get("shadowSelection"):
                             _write_shadow_record(_target, dict(payload or {}),
                                                  _vm.tracer_for(_target),
-                                                 session_match=True)
+                                                 session_match=_match)
                             _st = _state()
                             _counts = _st.setdefault("shadow_selections_by_session", {})
                             _counts[_target] = int(_counts.get(_target, 0)) + 1
@@ -1779,15 +1827,10 @@ def register(ctx) -> None:
                     except Exception as _exc:  # noqa: BLE001 - observability never breaks a turn
                         _swallow("record_plan", _exc)
 
-                try:
-                    if _sid:
-                        engine.set_observer(_sid, _record_selection, _record_plan)
-                    else:
-                        # No session in the payload: unnamed single-session use only. The engine
-                        # never serves this slot while a session is bound.
-                        engine.set_observer(_record_selection, _record_plan)
-                except TypeError:  # an engine copy without the plan channel still gets the observer
-                    engine.set_observer(_record_selection)
+                # Named registration only, and only on an engine that declares the named API. A
+                # missing id registers nothing: there is no implicit unnamed slot to fall back to.
+                if _sid and getattr(engine, "supports_named_observers", False):
+                    engine.set_observer(_sid, _record_selection, _record_plan)
         elif TRACE_FEATURE in features:
             stats["skipped_untraced"] += 1
         for uc in _enabled_stubs(features):
@@ -1804,6 +1847,15 @@ def register(ctx) -> None:
         elif TRACE_FEATURE in features:
             stats["skipped_untraced"] += 1
         _flush_traces()
+        # The observer registry outlives a session by design only until its end: drop this id so a
+        # closed session's callbacks/tracers are not retained by the process-level engine.
+        _sid = _normalize_session_id(kwargs.get("session_id", ""))
+        _engine = _state().get("engine_obj")
+        if _sid and _engine is not None and hasattr(_engine, "clear_observer"):
+            try:
+                _engine.clear_observer(_sid)
+            except Exception as _exc:  # noqa: BLE001 - cleanup must never break a turn
+                _swallow("clear_observer", _exc)
         for uc in _enabled_stubs(features):
             uc.on_session_end(kwargs)
 
@@ -2330,15 +2382,8 @@ def register(ctx) -> None:
         vm = _ensure_plugin()
         if vm is not None:
             vm.on_pre_api_request(kwargs)
-            _sid = kwargs.get("session_id", "") or ""
+            _sid = _normalize_session_id(kwargs.get("session_id", ""))
             engine = _state().get("engine_obj")
-            # Same task-local binding as pre_llm_call. pre_api_request is the control arm's
-            # per-request emission seam; the engine must route the plan to THIS session only.
-            if engine is not None and _sid and hasattr(engine, "bind_session"):
-                try:
-                    engine.bind_session(_sid)
-                except Exception as _exc:  # noqa: BLE001 - fail-open
-                    _swallow("bind_session", _exc)
             # Control profiles never call select_context (the host uses the
             # compressor engine). pre_api_request is the proven per-request
             # seam: run the PURE shadow clone planner without changing the
@@ -2356,7 +2401,7 @@ def register(ctx) -> None:
                         except (TypeError, ValueError):
                             _takes_session = False
                         if _takes_session:
-                            _emit(request_messages, pol, applied=False, session_id=_sid or None)
+                            _emit(request_messages, pol, applied=False, session_id=_sid)
                         else:  # an engine copy older than per-session routing
                             _emit(request_messages, pol, applied=False)
                     except Exception as _exc:  # noqa: BLE001 - fail-open
@@ -2454,7 +2499,16 @@ def register(ctx) -> None:
         _witness(f"engine_register=skip reason={type(exc).__name__}: {exc}")
 
     # Register cleanup on plugin unload
-    ctx.on_unload(lambda: _flush_traces())
+    def _unload() -> None:
+        _flush_traces()
+        engine = _state().get("engine_obj")
+        if engine is not None and hasattr(engine, "clear_all_observers"):
+            try:
+                engine.clear_all_observers()
+            except Exception as _exc:  # noqa: BLE001 - unload must not raise
+                _swallow("clear_all_observers", _exc)
+
+    ctx.on_unload(_unload)
 
     # Flush on process exit too. Guarded by process-global state so repeated
     # register() calls cannot stack duplicate atexit handlers.

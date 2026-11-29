@@ -69,7 +69,6 @@ records — never engine behavior. A malformed env value is an ABSENCE (the
 preregistered number applies), never a silent zero.
 """
 
-import contextvars
 import copy
 import hashlib
 import inspect
@@ -289,59 +288,41 @@ ENTERED = {"n": 0}
 # ---- per-session observer routing -------------------------------------------
 # One engine instance serves every session in a gateway, and the host deep-copies it per agent. A
 # single process-global callback slot delivered the LAST registrant's callback to every session:
-# measured 2026-11-28, two collectors overlapped for 836 s and 25 shadow records were handed to the
-# wrong tracer, which could not resolve their page ids and discarded them
-# (`packages/hermes/BUG_REPORT.md`). Routing is now keyed by an explicit session id. The plugin binds
-# that id task-locally at the turn boundary (`pre_llm_call`, `pre_api_request`), which runs in the same
-# context as the host's `select_context` call when plugin hook timeouts are off — the shipped default.
-# A bound session with no registered observer is a NO-DELIVERY, never a fallback to another session.
-# Sentinel: "the caller said nothing about the session", distinct from an explicit None, which means
-# "no session" and must fail closed rather than inherit a previous binding in the same task.
-_UNSET: Any = object()
+# measured 2026-11-28, two collectors overlapped for 836 s and 25 shadow records reached the wrong
+# tracer, which discarded them (`packages/hermes/BUG_REPORT.md`). Routing is keyed by an explicit
+# session id supplied by the host at the `select_context` call site. There is no task-local "current
+# session": the host's default 30 s hook dispatcher runs `pre_llm_call`/`pre_api_request` on
+# copied-context worker threads, so a binding made in a hook cannot reach the selection call
+# (RR-SHADOW-OBSERVER-REVIEW-20261129 §3).
+_UNSET: Any = object()          # "the caller said nothing" — distinct from an explicit None
 _OBSERVERS: Dict[str, Dict[str, Any]] = {}
-# Unnamed slot: only for engines driven without a session (the plugin's own tests, a single-shot CLI).
-# It is never used while a session id is bound.
+# Explicit legacy API only (`set_legacy_observer`): unnamed engines driven by the plugin's own tests
+# or a single-shot CLI. It is never selected implicitly — a call that names a session, including an
+# explicit None, does not reach it.
 _LEGACY_OBSERVER: Dict[str, Any] = {"cb": None, "plan": None}
-_SESSION_ID: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar(
-    "ctxvm_session_id", default=None)
-# Backwards-compatible name: readers and older tests refer to the unnamed slot as OBSERVER.
+# Older readers refer to the unnamed slot as OBSERVER; it is no longer a routing fallback.
 OBSERVER: Dict[str, Any] = _LEGACY_OBSERVER
 
 
-def bind_session(session_id: Optional[str]) -> "contextvars.Token":
-    """Bind the session that owns the calling task; an empty id unbinds (fail closed)."""
-    return _SESSION_ID.set(str(session_id) if session_id else None)
+def normalize_session_id(value: Any) -> Optional[str]:
+    """The one session-id grammar: a non-empty str with no control characters, else None.
 
-
-def reset_session(token: Any) -> None:
-    """Undo :func:`bind_session`. Never raises: an expired token must not break a turn."""
-    try:
-        _SESSION_ID.reset(token)
-    except Exception:  # noqa: BLE001 - a stale token means the binding is already gone
-        pass
-
-
-def current_session() -> Optional[str]:
-    """The session bound to this task, or None."""
-    return _SESSION_ID.get()
-
-
-def _observer_for(kind: str, session_id: Any = _UNSET) -> Optional[Callable[..., Any]]:
-    """Resolve one observer channel for a session. Unknown session → None (no delivery)."""
-    if session_id is _UNSET:
-        sid = _SESSION_ID.get()
-    else:
-        sid = str(session_id) if session_id else None
-    if sid is None:
-        return _LEGACY_OBSERVER.get(kind)
-    entry = _OBSERVERS.get(sid)
-    return entry.get(kind) if isinstance(entry, dict) else None
+    No ``str()`` coercion: an object that stringifies to something plausible is not a session, and
+    half-coerced ids are how mixed key spaces start. Control characters are rejected because the id
+    reaches a log line and a JSON key.
+    """
+    if not isinstance(value, str) or not value:
+        return None
+    for ch in value:
+        code = ord(ch)
+        if code < 32 or 127 <= code < 160:
+            return None
+    return value
 
 
 def _deliver(callback: Callable[..., Any], payload: Dict[str, Any],
-             session_id: Any = _UNSET) -> None:
+             session_id: Optional[str] = None) -> None:
     """Call an observer with the session it was emitted for; one-arg callbacks keep working."""
-    sid = _SESSION_ID.get() if session_id is _UNSET else session_id
     try:
         params = inspect.signature(callback).parameters
         accepts_session = ("session_id" in params
@@ -349,7 +330,7 @@ def _deliver(callback: Callable[..., Any], payload: Dict[str, Any],
     except (TypeError, ValueError):  # builtins, C callables, unusual wrappers
         accepts_session = False
     if accepts_session:
-        callback(payload, session_id=sid)
+        callback(payload, session_id=session_id)
     else:
         callback(payload)
 # Two channels on purpose. `cb` reports EVICTIONS and stays silent on a no-op (L7, pinned by a test);
@@ -403,6 +384,10 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
     "ctxvm"``. Class identity is defined unconditionally so the plugin's own
     test suite can stub the host ABC; inside hermes it is a real
     ``agent.context_engine.ContextEngine``."""
+
+    # Capability marker for the plugin: named observers exist on this engine. An older installed
+    # copy lacks it, and the plugin then registers nothing rather than falling back to a global slot.
+    supports_named_observers = True
 
     emit_automatic_compaction_status = False
 
@@ -465,6 +450,9 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
         # at agent build (before any turn), and a copied None would blind the clone forever while the
         # plugin kept setting the observer on the process-level original (measured 2026-11-12).
         self._observer_ref: List[Any] = [None]
+        # Explicit opt-in for the unnamed legacy observer (`set_legacy_observer`). Off by default:
+        # a session-less emission must not discover an observer by accident.
+        self._legacy_observer = False
         self._last_policy: Optional[Dict[str, Any]] = None
         self._selections = 0
         # stock keep-law defaults (the host ABC's own class-level values)
@@ -540,7 +528,8 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
             by_key = {u.key: u for u in units.values()}
             keep_hard = shadow._hard_keep(messages, units)
             dropped, repositioned, facts = shadow._plan(messages, units, keep_hard)
-            shadow._assemble(messages, units, keep_hard, dropped, repositioned)
+            shadow._assemble(messages, units, keep_hard, dropped, repositioned,
+                             session_id=session_id)
             changed = set(dropped)
             for u in units.values():
                 if u.key in repositioned:
@@ -565,7 +554,7 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
                 policyModeSource=(pol or {}).get("selectionModeSource"), modeExplicit=False,
                 selectionHash=shadow._selection_hash(dropped, repositioned, units),
                 trigger=None, callIndex=len(CALL_LOG))
-            plan_cb = _observer_for("plan", session_id)
+            plan_cb = self._observer_for("plan", session_id)
             if plan_cb is not None:
                 _deliver(plan_cb, payload, session_id)
         except Exception:  # noqa: BLE001 - shadow observation must never break a turn
@@ -583,12 +572,10 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
         """Per-request resident-set replacement (§3.3 item 2). Returns None to
         leave the request byte-identical; the returned list is request-only.
 
-        `session_id`: the host integration point for per-session observer routing. The shipped host
-        calls this hook without it, so the plugin binds the session task-locally first. A host that
-        passes it (or passes `None` to clear) takes precedence for this call. The default `_UNSET`
-        leaves the task binding untouched."""
-        if session_id is not _UNSET:
-            _SESSION_ID.set(str(session_id) if session_id else None)
+        `session_id`: the host's session key for this call, forwarded from `agent.session_id` by
+        `conversation_loop._apply_context_engine_selection`. It selects the observer the plan and
+        eviction callbacks are delivered to; a missing or malformed id delivers nothing. `_UNSET`
+        means the caller said nothing and serves only an explicitly opted-in legacy observer."""
         # Entry counter: "called but selected nothing" must be distinguishable from "never called"
         try:
             self._meter["entered"] += 1
@@ -652,7 +639,8 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
                 except Exception:
                     pass
                 if self._shadow_selection:
-                    self._emit_shadow_plan(request_messages, pol, applied=False)
+                    self._emit_shadow_plan(request_messages, pol, applied=False,
+                                           session_id=session_id)
                 return None
             # A budget given to the constructor is the caller's decision (the test suite uses tiny
             # ones to exercise the laws), and a policy whose home does not exist is not a session
@@ -720,13 +708,14 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
             dropped, repositioned, plan_facts = self._plan(request_messages, units, keep_hard)
         # page.evict and the request body come from ONE assembly: compute it before
         # the observer so self._stub_rows (exact stub strings) is ready at emit time.
-        assembled = self._assemble(request_messages, units, keep_hard, dropped, repositioned)
+        assembled = self._assemble(request_messages, units, keep_hard, dropped, repositioned,
+                                   session_id=session_id)
         # H9: report the DECISION on every selection, including both no-change reasons. The eviction
         # channel below is silent on a no-op by design (L7), so before this block a reader could not
         # separate "the plan found nothing" from "the engine was never asked" — three closed cells
         # were diagnosed with arithmetic that this states in one word.
         try:
-            plan_cb = _observer_for("plan")
+            plan_cb = self._observer_for("plan", session_id)
             if plan_cb is not None:
                 by_key = {u.key: u for u in units.values()}
                 _changed = set(dropped)
@@ -854,7 +843,7 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
         # residency was capped at the budget — a real treatment that no capture could witness.
         try:
             evicted = sum(units[i].tokens for i in dropped if i in units)
-            eviction_cb = _observer_for("cb")
+            eviction_cb = self._observer_for("cb", session_id)
             if eviction_cb is not None and (dropped or repositioned):
                 _deliver(eviction_cb, {
                     "evictedTokens": evicted,
@@ -978,44 +967,69 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
                 if toks and not toks.isdisjoint(words):
                     page["prose_mentions"] = page.get("prose_mentions", 0) + 1  # telemetry, never a pin
 
-    def set_observer(self, session_id: Any = None, callback: Any = None,
-                     plan_callback: Any = None) -> None:
-        """Install observers, keyed by the session that owns them.
+    def _observer_for(self, kind: str, session_id: Any = _UNSET) -> Optional[Callable[..., Any]]:
+        """Resolve one observer channel for this call. No usable id → no delivery.
 
-        Two forms:
+        The legacy slot answers only calls that say nothing about a session AND whose engine opted
+        into it explicitly (`set_legacy_observer`). An explicit id — including an explicit `None` —
+        never reaches it.
+        """
+        if session_id is _UNSET:
+            return _LEGACY_OBSERVER.get(kind) if self._legacy_observer else None
+        sid = normalize_session_id(session_id)
+        if sid is None:
+            return None
+        entry = _OBSERVERS.get(sid)
+        return entry.get(kind) if isinstance(entry, dict) else None
 
-            set_observer(evictions_cb, plan_cb=None)          # unnamed single-session use
-            set_observer(session_id, evictions_cb, plan_cb)   # per-session routing (the plugin)
+    def set_observer(self, session_id: Any, callback: Any,
+                     plan_callback: Any = None) -> bool:
+        """Register observers for ONE session. Returns False when the id is not usable.
 
-        The plugin uses the named form only: one engine serves every session in a gateway, so an
-        unnamed process-global slot delivers the last registrant's callback to every session
-        (measured 2026-11-28: 25 shadow records written through the wrong tracer).
+        There is no implicit unnamed slot: a missing, empty, non-string or control-character id
+        registers nothing. Unnamed engines use the explicit :meth:`set_legacy_observer`.
 
         `callback` receives evictions only (L7: an unchanged request reports nothing).
         `plan_callback` receives every selection's plan facts — reason, floor, dropped tokens,
         prefix probe — so a capture can say why a request did or did not change.
         """
-        if callable(session_id):
-            # Legacy positional form: (callback) or (callback, plan_callback). Never served while a
-            # session is bound, so it cannot leak across sessions.
-            callback, plan_callback, session_id = session_id, callback, None
-        if callback is None:
-            raise TypeError("set_observer needs a callback")
-        if session_id is None or session_id == "":
-            self._observer_ref[0] = callback
-            OBSERVER["cb"] = callback
-            if plan_callback is not None:
-                OBSERVER["plan"] = plan_callback
-            return
-        sid = str(session_id).strip()
-        if not sid:
-            raise ValueError("set_observer requires a non-empty session id")
+        sid = normalize_session_id(session_id)
+        if sid is None or not callable(callback):
+            return False
         entry = _OBSERVERS.setdefault(sid, {"cb": None, "plan": None})
         entry["cb"] = callback
         if plan_callback is not None:
             entry["plan"] = plan_callback
-        # Shared slot the host's per-agent clone reads; naming an observer never writes the unnamed
-        # legacy slot, so an unbound emission cannot reach a named session's callback.
+        # Shared slot the host's per-agent clone reads. Naming an observer never writes the unnamed
+        # legacy slot, so an unidentified emission cannot reach a named session's callback.
+        self._observer_ref[0] = callback
+        return True
+
+    def clear_observer(self, session_id: Any) -> bool:
+        """Drop one session's observers (session end/unload). False when nothing was registered."""
+        sid = normalize_session_id(session_id)
+        if sid is None:
+            return False
+        return _OBSERVERS.pop(sid, None) is not None
+
+    def clear_all_observers(self) -> int:
+        """Drop every registered observer (plugin unload). Returns the number removed."""
+        count = len(_OBSERVERS)
+        _OBSERVERS.clear()
+        return count
+
+    def set_legacy_observer(self, callback: Any, plan_callback: Any = None) -> None:
+        """Opt this engine into the unnamed observer for calls that name no session.
+
+        Explicit API for the plugin's own tests and single-shot CLI use. Never selected
+        implicitly: deliveries that carry a session id (including an explicit None) do not reach it.
+        """
+        if not callable(callback):
+            raise TypeError("set_legacy_observer needs a callback")
+        self._legacy_observer = True
+        _LEGACY_OBSERVER["cb"] = callback
+        if plan_callback is not None:
+            _LEGACY_OBSERVER["plan"] = plan_callback
         self._observer_ref[0] = callback
 
     def note_refault(self, args: Any) -> int:
@@ -1182,7 +1196,7 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
 
     def _assemble(self, messages: List[Dict[str, Any]], units: Dict[int, _PageUnit],
                   keep_hard: Set[int], dropped: Set[int],
-                  repositioned: Set[str]) -> List[Dict[str, Any]]:
+                  repositioned: Set[str], session_id: Any = _UNSET) -> List[Dict[str, Any]]:
         """L1 ordering with pair-validity by rewrite-on-copy (originals are
         never mutated): the block carries a reduced single-call copy of the
         producing assistant message plus the result verbatim; every transcript

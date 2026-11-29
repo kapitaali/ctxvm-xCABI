@@ -912,7 +912,7 @@ class SelectionReportingTests(unittest.TestCase):
     def test_observer_receives_evicted_tokens(self):
         seen = []
         engine, tx = self._pressured()
-        engine.set_observer(seen.append)
+        engine.set_legacy_observer(seen.append)
         out = engine.select_context(list(tx))
         self.assertIsNotNone(out, "a pressured request must be rewritten")
         self.assertTrue(seen, "the engine must report the selection")
@@ -922,7 +922,7 @@ class SelectionReportingTests(unittest.TestCase):
     def test_no_report_when_nothing_changes(self):
         seen = []
         engine, _tx = self._pressured()
-        engine.set_observer(seen.append)
+        engine.set_legacy_observer(seen.append)
         engine.select_context([_msg("system", "sys"), _msg("user", "go")])
         self.assertEqual(seen, [], "an unchanged request reports nothing (L7)")
 
@@ -946,7 +946,7 @@ class EnginePlanRecordTests(unittest.TestCase):
 
     def _plans(self, engine):
         plans = []
-        engine.set_observer(lambda payload: None, plans.append)
+        engine.set_legacy_observer(lambda payload: None, plans.append)
         return plans
 
     def test_fits_is_named_when_nothing_has_to_leave(self):
@@ -984,7 +984,7 @@ class EnginePlanRecordTests(unittest.TestCase):
     def test_the_eviction_channel_stays_silent_while_the_plan_channel_reports(self):
         engine = ce.build_engine()
         evictions, plans = [], []
-        engine.set_observer(evictions.append, plans.append)
+        engine.set_legacy_observer(evictions.append, plans.append)
         engine.select_context([_msg("system", "s"), _msg("user", "u")])
         self.assertEqual(evictions, [], "L7: an unchanged request reports no eviction")
         self.assertEqual(len(plans), 1, "every selection reports its plan")
@@ -1022,7 +1022,7 @@ class StableSelectionTests(unittest.TestCase):
 
     def _plans(self, engine):
         plans = []
-        engine.set_observer(lambda payload: None, plans.append)
+        engine.set_legacy_observer(lambda payload: None, plans.append)
         return plans
 
     def test_the_mode_is_fresh_unless_asked(self):
@@ -1189,7 +1189,7 @@ class StubSeamTests(unittest.TestCase):
     def test_plan_payload_attests_stub_mode_and_count(self):
         engine = ce.build_engine(v_budget=30_000, stub_dropped="recoverable")
         plans = []
-        engine.set_observer(lambda payload: None, plans.append)
+        engine.set_legacy_observer(lambda payload: None, plans.append)
         engine.select_context(list(self._tx()))
         self.assertEqual(plans[0]["stubDropped"], "recoverable")
         self.assertEqual(plans[0]["stubCount"], plans[0]["droppedCount"])
@@ -1197,7 +1197,7 @@ class StubSeamTests(unittest.TestCase):
     def test_off_mode_plan_attests_zero_stubs(self):
         engine = ce.build_engine(v_budget=30_000)
         plans = []
-        engine.set_observer(lambda payload: None, plans.append)
+        engine.set_legacy_observer(lambda payload: None, plans.append)
         engine.select_context(list(self._tx()))
         self.assertEqual(plans[0]["stubDropped"], "off")
         self.assertEqual(plans[0]["stubCount"], 0)
@@ -1258,7 +1258,7 @@ class StubSeamTests(unittest.TestCase):
         for label, mode in (("recoverable", "recoverable"), ("off", "off")):
             engine = ce.build_engine(v_budget=30_000, stub_dropped=mode)
             plans = []
-            engine.set_observer(lambda p: None, plans.append)
+            engine.set_legacy_observer(lambda p: None, plans.append)
             engine.select_context(list(tx))
             results[label] = plans[0]
         self.assertEqual(results["recoverable"]["stubDropped"], "recoverable")
@@ -1302,7 +1302,7 @@ class PageEvictStubTests(unittest.TestCase):
     def test_stub_rows_are_byte_identical_to_the_request_body(self):
         e, tx = self._engine()
         plans = []
-        e.set_observer(lambda p: None, plans.append)
+        e.set_legacy_observer(lambda p: None, plans.append)
         out = e.select_context(list(tx))
         rows = plans[0]["stubRows"]
         self.assertGreater(len(rows), 0)
@@ -1313,7 +1313,7 @@ class PageEvictStubTests(unittest.TestCase):
     def test_drop_mode_emits_no_stub_rows(self):
         e, tx = self._engine(mode="off")
         plans = []
-        e.set_observer(lambda p: None, plans.append)
+        e.set_legacy_observer(lambda p: None, plans.append)
         e.select_context(list(tx))
         self.assertEqual(plans[0]["stubRows"], [])
 

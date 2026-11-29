@@ -1,4 +1,5 @@
 """Shadow-mode tests — opt-in, content-free, no-perturbation, per-session."""
+import copy
 import json
 import os
 import stat
@@ -40,7 +41,19 @@ if "agent.context_engine" not in sys.modules:
                      force=False, memory_context=""): ...
         def clone_for_agent(self): return copy.deepcopy(self)
         def on_session_reset(self): self.last_prompt_tokens = 0; self.compression_count = 0
-        def get_status(self): return {}
+        def get_status(self):
+            # Same shape as the engine suite's stub: the two modules share one
+            # `agent.context_engine` in sys.modules, so a thinner dict here makes the engine suite's
+            # status assertions order-dependent (found in the combined run, 2026-11-29).
+            last_prompt = max(self.last_prompt_tokens, 0)
+            return {
+                "last_prompt_tokens": last_prompt,
+                "threshold_tokens": self.threshold_tokens,
+                "context_length": self.context_length,
+                "usage_percent": min(100, last_prompt / self.context_length * 100)
+                if self.context_length else 0,
+                "compression_count": self.compression_count,
+            }
         def select_context(self, *a, **k): return None
     ce_mod.ContextEngine = _Host
     agent.context_engine = ce_mod
@@ -97,7 +110,7 @@ class ShadowPlannerTests(unittest.TestCase):
                "shadowSelection": True, "shadowSelectionSource": "settings"}
         e = ce.build_engine(v_budget=30000)
         plans = []
-        e.set_observer(lambda p: None, plans.append)
+        e.set_legacy_observer(lambda p: None, plans.append)
         tx = _tx()
         before = json.dumps(tx, sort_keys=True)
         pages_before = dict(e._pages)
@@ -338,12 +351,12 @@ class ShadowParityTests(unittest.TestCase):
                          "tool_call_id": f"u{i}"})
         real = ce.build_engine(v_budget=20000)
         real_plans = []
-        real.set_observer(lambda p: None, real_plans.append)
+        real.set_legacy_observer(lambda p: None, real_plans.append)
         with mock.patch.object(ce, "_POLICY_MOD", types.SimpleNamespace(policy=lambda: dict(paged))):
             real.select_context(list(msgs))
         shadow_engine = ce.build_engine(v_budget=20000)
         shadow_plans = []
-        shadow_engine.set_observer(lambda p: None, shadow_plans.append)
+        shadow_engine.set_legacy_observer(lambda p: None, shadow_plans.append)
         with mock.patch.object(ce, "_POLICY_MOD", types.SimpleNamespace(policy=lambda: dict(control))):
             shadow_engine.select_context(list(msgs))
         self.assertEqual(real_plans[0]["droppedCount"], shadow_plans[0]["droppedCount"])
@@ -418,11 +431,10 @@ class ShadowLiveIntegrationTests(unittest.TestCase):
 
 
 class ShadowObserverRoutingTests(unittest.TestCase):
-    """Per-session observer routing (2026-11-28): one engine serves every session.
+    """Named observer routing (2026-11-29): one engine serves every session, ids are explicit.
 
-    Red on 0.13.37: the process-global slot delivered the LAST registrar's callback to every
-    session's plan, which is how 25 shadow records reached the wrong tracer during the 836 s
-    two-collector overlap.
+    Red on 0.13.37: the last registrar received every session's plan, and a foreign plan reached the
+    wrong tracer. There is no task-local or global "current session" to inherit.
     """
 
     POL = {"engine": "compressor", "budget": 30000, "budgetSource": "settings",
@@ -435,24 +447,25 @@ class ShadowObserverRoutingTests(unittest.TestCase):
         self.home = Path(tempfile.mkdtemp(prefix="ctxvm-route-home-"))
         self.pol = dict(self.POL, home=str(self.home))
         self.engine = ce.build_engine(v_budget=30000)
+        ce._OBSERVERS.clear()
 
-    def _plan(self, session_id):
+    def tearDown(self):
+        ce._OBSERVERS.clear()
+        ce._LEGACY_OBSERVER.update({"cb": None, "plan": None})
+
+    def _plan(self, session_id=ce._UNSET, engine=None):
+        target = engine or self.engine
         with mock.patch.object(ce, "_POLICY_MOD",
                                types.SimpleNamespace(policy=lambda: dict(self.pol))):
-            token = ce.bind_session(session_id)
-            try:
-                self.engine.select_context(list(_tx()))
-            finally:
-                ce.reset_session(token)
+            return target.select_context(list(_tx()), session_id=session_id)
 
     def test_interleaved_sessions_reach_only_their_own_plan_callback(self):
         a, b = [], []
-        self.engine.set_observer("sid-a", lambda p: None, a.append)
-        self.engine.set_observer("sid-b", lambda p: None, b.append)
+        self.assertTrue(self.engine.set_observer("sid-a", lambda p: None, a.append))
+        self.assertTrue(self.engine.set_observer("sid-b", lambda p: None, b.append))
         self._plan("sid-a")
         self._plan("sid-b")
-        self.assertEqual(len(a), 1)
-        self.assertEqual(len(b), 1)
+        self.assertEqual((len(a), len(b)), (1, 1))
         self.assertTrue(a[0]["shadow"])
         self.assertTrue(b[0]["shadow"])
 
@@ -463,83 +476,82 @@ class ShadowObserverRoutingTests(unittest.TestCase):
         self._plan("sid-a")
         self.assertEqual(seen, ["sid-a"])
 
-    def test_unbound_emission_never_reaches_a_named_session(self):
-        a = []
-        self.engine.set_observer("sid-a", lambda p: None, a.append)
+    def test_explicit_none_delivers_nothing_even_with_a_legacy_observer(self):
+        legacy, named = [], []
+        self.engine.set_legacy_observer(lambda p: None, legacy.append)
+        self.engine.set_observer("sid-a", lambda p: None, named.append)
         self._plan(None)
-        self.assertEqual(a, [])
+        self.assertEqual((len(legacy), len(named)), (0, 0))
 
-    def test_unknown_session_gets_no_delivery(self):
+    def test_missing_id_after_a_prior_call_does_not_inherit_the_session(self):
         a = []
         self.engine.set_observer("sid-a", lambda p: None, a.append)
-        self._plan("sid-other")
-        self.assertEqual(a, [])
+        self._plan("sid-a")
+        self._plan()                      # no session argument at all
+        self.assertEqual(len(a), 1)
 
-    def test_context_copies_route_independently(self):
-        import contextvars
-        a, b = [], []
-        self.engine.set_observer("sid-a", lambda p: None, a.append)
-        self.engine.set_observer("sid-b", lambda p: None, b.append)
-        pol = dict(self.pol)
+    def test_missing_registration_id_registers_nothing_and_no_legacy_fallback(self):
+        plans = []
+        self.assertFalse(self.engine.set_observer(None, lambda p: None, plans.append))
+        self.assertFalse(self.engine.set_observer("bad\nid", lambda p: None, plans.append))
+        self._plan("sid-a")
+        self._plan()
+        self.assertEqual(plans, [])
+
+    def test_true_concurrent_overlap_keeps_each_callback_on_its_own_session(self):
+        import threading
+        barrier = threading.Barrier(2, timeout=10)
+        seen = {"sid-a": [], "sid-b": []}
+        engines = {}
+        for sid in ("sid-a", "sid-b"):
+            eng = ce.build_engine(v_budget=30000)
+            engines[sid] = eng
+
+            def cb(payload, session_id=None, _sid=sid):
+                # Both callbacks are inside select_context at the same time: a cross-delivery would
+                # leave one thread waiting and break the barrier.
+                barrier.wait()
+                seen[_sid].append(session_id)
+
+            self.assertTrue(eng.set_observer(sid, lambda p: None, cb))
+        errors = []
 
         def run(sid):
-            with mock.patch.object(ce, "_POLICY_MOD",
-                                   types.SimpleNamespace(policy=lambda: dict(pol))):
-                ce.bind_session(sid)
-                self.engine.select_context(list(_tx()))
+            try:
+                self._plan(sid, engine=engines[sid])
+            except BaseException as exc:  # noqa: BLE001 - surfaced by the assertion below
+                errors.append(exc)
 
-        contextvars.copy_context().run(run, "sid-a")
-        contextvars.copy_context().run(run, "sid-b")
-        self.assertEqual((len(a), len(b)), (1, 1))
+        threads = [threading.Thread(target=run, args=(sid,)) for sid in ("sid-a", "sid-b")]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=20)
+        self.assertEqual(errors, [])
+        self.assertEqual(seen, {"sid-a": ["sid-a"], "sid-b": ["sid-b"]})
 
-    def test_legacy_single_session_slot_still_serves_an_unbound_engine(self):
-        plans = []
-        self.engine.set_observer(lambda p: None, plans.append)
-        self._plan(None)
-        self.assertEqual(len(plans), 1)
-
-    def test_diagnostic_is_content_free_and_names_the_reason(self):
-        tr = Tracer(TraceInit(agent_id="a", model="m", provider="p", budget_tokens=10))
-        tr.page({"tool": "read_file", "args": {"path": "notes/secret-a.md"},
-                 "content": "SECRET BODY"})
-        refs, diag = tr.resolve_identity_tokens([["secret-a.md"]],
-                                                content_hash="sha256:deadbeef")
-        self.assertEqual(refs, [])
-        self.assertEqual(set(diag), {"reason", "exact", "matches"})
-        self.assertEqual(diag["reason"], "no_ref")
-        self.assertEqual(diag["exact"], 0)
-        self.assertNotIn("secret", json.dumps(diag))
-
-    def test_ambiguous_hash_is_named_ambiguous(self):
-        tr = Tracer(TraceInit(agent_id="a", model="m", provider="p", budget_tokens=10))
-        tr.page({"tool": "read_file", "args": {"path": "notes/a.md"}, "content": "same"})
-        tr.page({"tool": "read_file", "args": {"path": "./a.md"}, "content": "same"})
-        h = tr._declared['tool:read_file({"path":"notes/a.md"})']["contentHash"]
-        refs, diag = tr.resolve_identity_tokens([["a.md"]], content_hash=h)
-        self.assertEqual(len(refs), 2)
-        self.assertEqual(diag["reason"], "ambiguous_ref")
-        self.assertEqual(diag["exact"], 2)
-
-    def test_explicit_session_parameter_routes_without_a_binding(self):
+    def test_control_shadow_routing_uses_the_explicit_session(self):
         a, b = [], []
         self.engine.set_observer("sid-a", lambda p: None, a.append)
         self.engine.set_observer("sid-b", lambda p: None, b.append)
-        with mock.patch.object(ce, "_POLICY_MOD",
-                               types.SimpleNamespace(policy=lambda: dict(self.pol))):
-            self.engine.select_context(list(_tx()), session_id="sid-a")
-            self.engine.select_context(list(_tx()), session_id="sid-b")
-        self.assertEqual((len(a), len(b)), (1, 1))
+        self.engine._emit_shadow_plan(list(_tx()), {"budget": 24000}, applied=False,
+                                      session_id="sid-b")
+        self.assertEqual((len(a), len(b)), (0, 1))
+        self.assertTrue(b[0]["shadow"])
+        self.assertTrue(b[0]["shadowSelection"])
 
-    def test_explicit_none_clears_a_binding_and_delivers_nothing_named(self):
+    def test_legacy_api_is_explicit_and_survives_no_id_calls(self):
+        plans = []
+        self.engine.set_legacy_observer(lambda p: None, plans.append)
+        self._plan()
+        self.assertEqual(len(plans), 1)
+
+    def test_clear_observer_stops_delivery(self):
         a = []
         self.engine.set_observer("sid-a", lambda p: None, a.append)
-        with mock.patch.object(ce, "_POLICY_MOD",
-                               types.SimpleNamespace(policy=lambda: dict(self.pol))):
-            token = ce.bind_session("sid-a")
-            try:
-                self.engine.select_context(list(_tx()), session_id=None)
-            finally:
-                ce.reset_session(token)
+        self.assertTrue(self.engine.clear_observer("sid-a"))
+        self.assertFalse(self.engine.clear_observer("sid-a"))
+        self._plan("sid-a")
         self.assertEqual(a, [])
 
     def test_foreign_payload_through_the_wrong_tracer_writes_nothing(self):
@@ -568,30 +580,47 @@ class ShadowObserverRoutingTests(unittest.TestCase):
         self.assertIn("session_match=false", log)
         self.assertNotIn("a.md", log)
 
-    def test_bound_session_leaves_the_request_byte_identical(self):
+    def test_malicious_diagnostic_fields_cannot_reach_the_log(self):
+        home = Path(tempfile.mkdtemp(prefix="ctxvm-canary-home-"))
+        traces = Path(tempfile.mkdtemp(prefix="ctxvm-canary-traces-"))
+        st = live._state()
+        st.setdefault("policy_by_session", {})["sid-x"] = {"home": str(home)}
+        tr = Tracer(TraceInit(agent_id="x", model="m", provider="p", budget_tokens=10))
+        payload = {"shadowSelection": True, "budgetTokens": 10,
+                   "droppedPages": [{"ids": ["\nINJECTLINE"], "tokens": 1,
+                                     "contentHash": "sha256:PATHLEAK\nERROR forged",
+                                     "kind": "KINDLEAK\nERROR forged"}]}
+        try:
+            with mock.patch.dict(os.environ, {"CTXVM_TRACE_DIR": str(traces)}):
+                live._write_shadow_record("sid-x", payload, tr, session_match=False)
+        finally:
+            st["policy_by_session"].pop("sid-x", None)
+        log = (traces / "_swallowed.log").read_text()
+        for canary in ("KINDLEAK", "PATHLEAK", "INJECTLINE", "ERROR forged", "sid-x"):
+            self.assertNotIn(canary, log)
+        self.assertIn("kind=invalid_kind", log)
+        self.assertIn("hash=invalid_hash", log)
+        self.assertEqual(log.count("\n"), 1)
+        self.assertEqual(live._diag_count(True), "invalid_count")
+        self.assertEqual(live._diag_count(-1), "invalid_count")
+        self.assertEqual(live._diag_count(10 ** 9), "invalid_count")
+        self.assertEqual(live._diag_count(7), "7")
+        self.assertEqual(live._diag_reason("no_ref"), "no_ref")
+        self.assertEqual(live._diag_reason("free text"), "invalid_reason")
+
+    def test_named_routing_leaves_request_pages_and_pins_untouched(self):
         a = []
         self.engine.set_observer("sid-a", lambda p: None, a.append)
         tx = _tx()
         before = json.dumps(tx, sort_keys=True)
-        with mock.patch.object(ce, "_POLICY_MOD",
-                               types.SimpleNamespace(policy=lambda: dict(self.pol))):
-            token = ce.bind_session("sid-a")
-            try:
-                out = self.engine.select_context(list(tx))
-            finally:
-                ce.reset_session(token)
+        pages_before = copy.deepcopy(self.engine._pages)
+        pins_before = list(self.engine._pin_order)
+        out = self._plan("sid-a")
         self.assertIsNone(out)
         self.assertEqual(json.dumps(tx, sort_keys=True), before)
+        self.assertEqual(self.engine._pages, pages_before)
+        self.assertEqual(self.engine._pin_order, pins_before)
         self.assertEqual(len(a), 1)
-
-    def test_mismatch_diagnostic_hashes_ids_and_writes_no_raw_id(self):
-        traces = Path(tempfile.mkdtemp(prefix="ctxvm-route-traces-"))
-        with mock.patch.dict(os.environ, {"CTXVM_TRACE_DIR": str(traces)}):
-            live._log_session_mismatch("record_plan", "sid-target", "sid-origin")
-        log = (traces / "_swallowed.log").read_text()
-        self.assertIn("shadow_session_mismatch match=false", log)
-        self.assertNotIn("sid-target", log)
-        self.assertNotIn("sid-origin", log)
 
 
 if __name__ == "__main__":
