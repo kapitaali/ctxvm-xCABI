@@ -1,4 +1,4 @@
-# State (updated 2026-11-29; SessionContext accepted, PageKey landed pending review, D17 held)
+# State (updated 2026-11-29; SessionContext and PageKey accepted, D17 held)
 
 ## Goal
 Make xCABI an adoptable open trace standard (08.1-UPDATE-PROMPT.md §1). Priority: real data > identical traces > falsifiable metrics > packaging.
@@ -13,12 +13,12 @@ Make xCABI an adoptable open trace standard (08.1-UPDATE-PROMPT.md §1). Priorit
 2. H12 NEGATIVE, mode engaged: no hold on read-once sweep; mid-prefix hole defeats cache (`RR-H12RESULT-20261119`).
 ## In progress (one item: what, blocker, next command)
 - Research lane: P13/P14 (`e10d249`), Part III + §9.2 fix (`d10c325`, `99f62f9`), `datamining/` tracked (`97cf743`), E1 LANDED (`a1bd004`), `fixture-bank/` v2 (2-hop, 442/442) + parked E0/E2 notes LANDED & VERIFIED (`e8149b5`, `RR-E0ENRICH-VERIFY`; E0/E2 $0).
-- Hermes lane: observer routing ACCEPTED 0.13.41; Step1 SessionContext ACCEPTED at H6/0.13.47; PageKey LANDED at plugin 0.13.48 pending independent review (`RR-PAGE-KEY`). Installed 0.13.37; sync/restart owner-gated.
+- Hermes lane: observer routing ACCEPTED 0.13.41; SessionContext ACCEPTED H6/0.13.47; PageKey ACCEPTED at plugin 0.13.48 (`RR-PAGE-KEY-ACCEPTED`). Installed 0.13.37; sync/restart owner-gated.
 
 - **dsh lane (W22):** passive + active stub LANDED in ctxvm/open-dsh (`c623936`, `2eb8b4c`); mirror default, active opt-in. Adapter 35 pass + 1 skip; local mock + real Nous receipts clean (`RR-ACTIVESTUB-REVIEW`).
 - Gateway: pid 3930 holds 0.13.37; nine fresh `w8-shadow` sessions passed trace/schema/checker/replay gates.
 ## Next three (ordered, one line each)
-1. PageKey independent review; then canonical store/writer, AttemptBundle/verifier, and lease cards. No sync/new batch/corpus growth.
+1. Canonical store/writer, AttemptBundle/verifier, and lease cards await owner routing. No sync/new batch/corpus growth.
 2. E0 double negative PUBLISHED; E2 FAIL 2/5 CLOSED, HELD $0 — retry = new ruling. W8 parked.
 3. G3 prereg, D17 publication, D19/P11/H19 owner-gated; page.evict/stub wire landed.
 
