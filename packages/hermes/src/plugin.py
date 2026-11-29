@@ -27,10 +27,13 @@ import os
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
-try:  # Step 1 PageKey contract; absent only in standalone copies of this module
+try:  # Step 1 PageKey contract, package import first
     from live.page_key import page_key_from_wire as _page_key_from_wire
-except Exception:  # pragma: no cover - the plugin package always ships live/
-    _page_key_from_wire = None  # type: ignore[assignment]
+except Exception:  # pragma: no cover - flat installed layout puts live/ itself on sys.path
+    try:
+        from page_key import page_key_from_wire as _page_key_from_wire  # type: ignore[no-redef]
+    except Exception:
+        _page_key_from_wire = None  # type: ignore[assignment]
 
 Json = Union[None, bool, int, float, str, List["Json"], Dict[str, "Json"]]
 
