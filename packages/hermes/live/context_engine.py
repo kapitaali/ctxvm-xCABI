@@ -80,7 +80,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, List, Optional, Set, Tuple
 
 # Bumped with the adapter's wire behaviour; the host's effective-config hash includes it.
-PLUGIN_VERSION = "0.13.43"
+PLUGIN_VERSION = "0.13.44"
 
 try:  # package import (`live.context_engine`)
     from . import session_context as _session_context
@@ -369,6 +369,8 @@ def current_session_context(session_id: Any, profile_id: Any = None) -> Optional
     sid = normalize_session_id(session_id)
     if sid is None:
         return None
+    if isinstance(profile_id, str):
+        profile_id = _session_context.normalize_context_id(profile_id)
     with _SESSION_CONTEXTS_LOCK:
         if profile_id is not None:
             keys = {_session_context.session_key_for(profile_id, sid)} if isinstance(profile_id, str) else set()
@@ -404,7 +406,8 @@ def clear_session_context(session_id: Any, profile_id: Any = None) -> bool:
         return False
     with _SESSION_CONTEXTS_LOCK:
         if isinstance(profile_id, str):
-            keys = {_session_context.session_key_for(profile_id, sid)}
+            profile_id = _session_context.normalize_context_id(profile_id)
+            keys = {_session_context.session_key_for(profile_id, sid)} if profile_id else set()
         else:
             keys = set(_SESSION_INDEX.get(sid) or ())
         removed = False
@@ -717,7 +720,9 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
                 policyModeSource=(pol or {}).get("selectionModeSource"), modeExplicit=False,
                 selectionHash=shadow._selection_hash(dropped, repositioned, units),
                 trigger=None, callIndex=len(CALL_LOG))
-            plan_cb = self._observer_for("plan", session_id)
+            _ctx_key = (_session_context.session_key(valid_context)
+                        if valid_context is not None else None)
+            plan_cb = self._observer_for("plan", session_id, session_key=_ctx_key)
             if plan_cb is not None:
                 _deliver(plan_cb, payload, session_id, session_context=valid_context)
         except Exception:  # noqa: BLE001 - shadow observation must never break a turn
@@ -884,7 +889,9 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
         # separate "the plan found nothing" from "the engine was never asked" — three closed cells
         # were diagnosed with arithmetic that this states in one word.
         try:
-            plan_cb = self._observer_for("plan", session_id)
+            _ctx_key = (_session_context.session_key(valid_context)
+                        if valid_context is not None else None)
+            plan_cb = self._observer_for("plan", session_id, session_key=_ctx_key)
             if plan_cb is not None:
                 by_key = {u.key: u for u in units.values()}
                 _changed = set(dropped)
@@ -1013,7 +1020,9 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
         # residency was capped at the budget — a real treatment that no capture could witness.
         try:
             evicted = sum(units[i].tokens for i in dropped if i in units)
-            eviction_cb = self._observer_for("cb", session_id)
+            _ctx_key = (_session_context.session_key(valid_context)
+                        if valid_context is not None else None)
+            eviction_cb = self._observer_for("cb", session_id, session_key=_ctx_key)
             if eviction_cb is not None and (dropped or repositioned):
                 _deliver(eviction_cb, {
                     "evictedTokens": evicted,
@@ -1137,47 +1146,62 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
                 if toks and not toks.isdisjoint(words):
                     page["prose_mentions"] = page.get("prose_mentions", 0) + 1  # telemetry, never a pin
 
-    def _observer_for(self, kind: str, session_id: Any = _UNSET) -> Optional[Callable[..., Any]]:
-        """Resolve one observer channel for this call. No usable id → no delivery.
+    def _observer_for(self, kind: str, session_id: Any = _UNSET,
+                      session_key: Optional[str] = None) -> Optional[Callable[..., Any]]:
+        """Resolve one observer channel for this call. No usable id/key → no delivery.
 
-        The legacy slot answers only calls that say nothing about a session AND whose engine opted
-        into it explicitly (`set_legacy_observer`). An explicit id — including an explicit `None` —
-        never reaches it.
+        Context-bearing delivery resolves by `session_key`; a raw-id entry is used only through an
+        unambiguous legacy fallback (exactly one registered context and it is this key). Without a
+        context, only the explicit id-keyed legacy entry answers — a partitioned observer is never
+        selected implicitly by a raw id.
         """
-        if session_id is _UNSET:
+        if session_id is _UNSET and session_key is None:
             return _LEGACY_OBSERVER.get(kind) if self._legacy_observer else None
-        sid = normalize_session_id(session_id)
+        sid = normalize_session_id(session_id) if session_id is not _UNSET else None
+        if session_key is not None:
+            entry = _OBSERVERS.get(session_key)
+            if entry is None and sid is not None:
+                keys = set(_SESSION_INDEX.get(sid) or ())
+                legacy = _OBSERVERS.get(f"id:{sid}")
+                if legacy is not None and keys == {session_key}:
+                    entry = legacy
+            return entry.get(kind) if isinstance(entry, dict) else None
         if sid is None:
             return None
-        entry = _OBSERVERS.get(sid)
+        entry = _OBSERVERS.get(f"id:{sid}")
         return entry.get(kind) if isinstance(entry, dict) else None
 
     def set_observer(self, session_id: Any, callback: Any,
-                     plan_callback: Any = None) -> bool:
-        """Register observers for ONE session. Returns False when the id is not usable.
+                     plan_callback: Any = None, session_key: Optional[str] = None) -> bool:
+        """Register observers for ONE session (optionally bound to its `session_key`).
 
         There is no implicit unnamed slot: a missing, empty, non-string or control-character id
         registers nothing. Unnamed engines use the explicit :meth:`set_legacy_observer`.
-
-        `callback` receives evictions only (L7: an unchanged request reports nothing).
-        `plan_callback` receives every selection's plan facts — reason, floor, dropped tokens,
-        prefix probe — so a capture can say why a request did or did not change.
         """
         sid = normalize_session_id(session_id)
         if sid is None or not callable(callback):
             return False
-        entry = _OBSERVERS.setdefault(sid, {"cb": None, "plan": None})
+        key = session_key if isinstance(session_key, str) and session_key else f"id:{sid}"
+        entry = _OBSERVERS.setdefault(key, {"cb": None, "plan": None, "session_id": sid,
+                                            "session_key": session_key if key == session_key else None})
         entry["cb"] = callback
         if plan_callback is not None:
             entry["plan"] = plan_callback
         return True
 
-    def clear_observer(self, session_id: Any) -> bool:
+    def clear_observer(self, session_id: Any, session_key: Optional[str] = None) -> bool:
         """Drop one session's observers (session end/unload). False when nothing was registered."""
         sid = normalize_session_id(session_id)
         if sid is None:
             return False
-        return _OBSERVERS.pop(sid, None) is not None
+        if isinstance(session_key, str) and session_key:
+            return _OBSERVERS.pop(session_key, None) is not None
+        removed = _OBSERVERS.pop(f"id:{sid}", None) is not None
+        for key, entry in list(_OBSERVERS.items()):
+            if isinstance(entry, dict) and entry.get("session_id") == sid:
+                _OBSERVERS.pop(key, None)
+                removed = True
+        return removed
 
     def clear_all_observers(self) -> int:
         """Drop every registered observer (plugin unload). Returns the number removed."""

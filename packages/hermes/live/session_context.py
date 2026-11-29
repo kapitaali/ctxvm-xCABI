@@ -117,7 +117,7 @@ _TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
 
 def valid_timestamp(value: Any) -> bool:
     """RFC 3339 UTC millisecond form with a real calendar date and clock time."""
-    if not isinstance(value, str) or not _TIMESTAMP_RE.match(value):
+    if not isinstance(value, str) or not _TIMESTAMP_RE.fullmatch(value):
         return False
     try:
         datetime.strptime(value, "%Y-%m-%dT%H:%M:%S.%fZ")
@@ -158,9 +158,14 @@ class SessionContext:
 
 
 def _validate_json_value(value: Any) -> None:
-    """Total B.1 value check: no floats anywhere, string keys at every depth."""
+    """Total B.1 value check: no floats anywhere, string keys at every depth, strict UTF-8."""
     if isinstance(value, float):
         raise SessionContextError("float_not_allowed")
+    if isinstance(value, str):
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise SessionContextError("invalid_utf8") from exc
     if isinstance(value, Mapping):
         for key, item in value.items():
             if not isinstance(key, str):
@@ -250,7 +255,8 @@ def canonical_session_context(context: Any) -> Dict[str, Any]:
     """The exact seven-field object. Raises for anything that is not a valid context."""
 
     if isinstance(context, SessionContext):
-        return context.as_dict()
+        # A trusted-type fast path is NOT a validation bypass: revalidate the instance's mapping.
+        context = context.as_dict()
     if isinstance(context, str):
         context = load_json_strict(context)
     if not isinstance(context, Mapping):
@@ -264,7 +270,7 @@ def canonical_session_context(context: Any) -> Dict[str, Any]:
     if sid is None or pid is None:
         raise SessionContextError("id")
     run_id = context.get("run_id")
-    if run_id is not None and (not isinstance(run_id, str) or not _RUN_ID_RE.match(run_id)):
+    if run_id is not None and (not isinstance(run_id, str) or not _RUN_ID_RE.fullmatch(run_id)):
         raise SessionContextError("run_id")
     generation = _bounded_int(context.get("generation"))
     fencing = context.get("fencing_token")
@@ -279,7 +285,7 @@ def canonical_session_context(context: Any) -> Dict[str, Any]:
     if run_id is not None and fencing is None:
         raise SessionContextError("run_without_fencing")
     config_hash = context.get("effective_config_hash")
-    if not isinstance(config_hash, str) or not _HASH_RE.match(config_hash):
+    if not isinstance(config_hash, str) or not _HASH_RE.fullmatch(config_hash):
         raise SessionContextError("effective_config_hash")
     return {
         "schema": SESSION_CONTEXT_SCHEMA,
@@ -342,10 +348,10 @@ def parse_host_capabilities(value: Any) -> Optional[Dict[str, Any]]:
     if value.get("schema") != HOST_CAPABILITIES_SCHEMA:
         return None
     host_build = value.get("host_build")
-    if not isinstance(host_build, str) or not _HOST_BUILD_RE.match(host_build):
+    if not isinstance(host_build, str) or not _HOST_BUILD_RE.fullmatch(host_build):
         return None
     version = value.get("contract_version")
-    if not isinstance(version, str) or not _SEMVER_RE.match(version):
+    if not isinstance(version, str) or not _SEMVER_RE.fullmatch(version):
         return None
     if not valid_timestamp(value.get("resolved_at")):
         return None
@@ -414,7 +420,7 @@ def parse_effective_config_values(values: Any) -> Optional[Dict[str, Any]]:
             if item not in ("off", "recoverable"):
                 return None
         elif name == "trace_dir_id":
-            if not isinstance(item, str) or not _HASH_RE.match(item):
+            if not isinstance(item, str) or not _HASH_RE.fullmatch(item):
                 return None
         elif name == "hook_timeout_ms":
             if isinstance(item, bool) or not isinstance(item, int) or not 0 <= item <= 2 ** 31 - 1:
@@ -423,7 +429,7 @@ def parse_effective_config_values(values: Any) -> Optional[Dict[str, Any]]:
             if item not in ("inline", "bounded_worker"):
                 return None
         elif name in ("fallback_provider_digest", "fallback_model_digest"):
-            if item is not None and (not isinstance(item, str) or not _HASH_RE.match(item)):
+            if item is not None and (not isinstance(item, str) or not _HASH_RE.fullmatch(item)):
                 return None
         ordered[name] = item
     return ordered
@@ -451,7 +457,9 @@ def _probe_checks(checks: Any) -> Optional[List[Dict[str, str]]]:
     ids = [entry["id"] for entry in entries]
     if len(ids) != len(set(ids)) or set(ids) != set(PROBE_CHECK_IDS):
         return None
-    return sorted(entries, key=lambda entry: entry["id"])
+    if ids != sorted(ids):
+        return None  # exact lexicographic order is part of the emitted artifact
+    return entries
 
 
 def build_capability_probe(
@@ -463,7 +471,11 @@ def build_capability_probe(
     parsed_capability = parse_host_capabilities(capability_object)
     if parsed_capability is None:
         raise SessionContextError("capability_object")
-    ordered_checks = _probe_checks(checks)
+    # The BUILDER may canonicalize its input; the parser below never does.
+    try:
+        ordered_checks = _probe_checks(sorted(checks, key=lambda entry: entry.get("id", "")))
+    except (TypeError, AttributeError):
+        ordered_checks = None
     if ordered_checks is None:
         raise SessionContextError("checks")
     if not isinstance(request_before, (bytes, bytearray)) or not isinstance(request_after, (bytes, bytearray)):
@@ -509,20 +521,20 @@ def parse_capability_probe(value: Any, capability_object: Any = None) -> Optiona
     probe = dict(value)
     if probe.get("schema") != CAPABILITY_PROBE_SCHEMA:
         return None
-    if not isinstance(probe.get("host_build"), str) or not _HOST_BUILD_RE.match(probe["host_build"]):
+    if not isinstance(probe.get("host_build"), str) or not _HOST_BUILD_RE.fullmatch(probe["host_build"]):
         return None
-    if not isinstance(probe.get("contract_version"), str) or not _SEMVER_RE.match(probe["contract_version"]):
+    if not isinstance(probe.get("contract_version"), str) or not _SEMVER_RE.fullmatch(probe["contract_version"]):
         return None
     if not valid_timestamp(probe.get("tested_at")):
         return None
-    if not isinstance(probe.get("capability_hash"), str) or not _HASH_RE.match(probe["capability_hash"]):
+    if not isinstance(probe.get("capability_hash"), str) or not _HASH_RE.fullmatch(probe["capability_hash"]):
         return None
     if probe["capability_hash"] != capability_hash(trusted):
         return None
     if probe["host_build"] != trusted["host_build"] or probe["contract_version"] != trusted["contract_version"]:
         return None
     for name in ("request_before_sha256", "request_after_sha256"):
-        if not isinstance(probe.get(name), str) or not _HASH_RE.match(probe[name]):
+        if not isinstance(probe.get(name), str) or not _HASH_RE.fullmatch(probe[name]):
             return None
     checks = _probe_checks(probe.get("checks"))
     if checks is None:

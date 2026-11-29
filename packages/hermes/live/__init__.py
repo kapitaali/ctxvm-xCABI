@@ -96,7 +96,7 @@ from uc3_planner import UC3Planner
 
 # Bumped whenever the adapter's wire behaviour changes. Written into every
 # .meta.json so a stale in-process copy is identifiable from its output alone.
-PLUGIN_VERSION = "0.13.43"
+PLUGIN_VERSION = "0.13.44"
 
 
 def _context_engine_module():
@@ -1922,7 +1922,21 @@ def register(ctx) -> None:
                 # Named registration only, and only on an engine that declares the named API. A
                 # missing id registers nothing: there is no implicit unnamed slot to fall back to.
                 if _sid and getattr(engine, "supports_named_observers", False):
-                    engine.set_observer(_sid, _record_selection, _record_plan)
+                    _observer_kwargs: dict[str, Any] = {}
+                    _payload_context = kwargs.get("session_context")
+                    try:
+                        _sc = _context_engine_module()._session_context
+                        _parsed_context = _sc.parse_session_context(_payload_context)
+                        if _parsed_context is not None and _parsed_context.session_id == _sid:
+                            _observer_kwargs["session_key"] = _sc.session_key(_parsed_context)
+                    except Exception:  # noqa: BLE001 - legacy registration still proceeds
+                        _observer_kwargs = {}
+                    try:
+                        if "session_key" not in inspect.signature(engine.set_observer).parameters:
+                            _observer_kwargs = {}
+                    except (TypeError, ValueError):
+                        _observer_kwargs = {}
+                    engine.set_observer(_sid, _record_selection, _record_plan, **_observer_kwargs)
         elif TRACE_FEATURE in features:
             stats["skipped_untraced"] += 1
         for uc in _enabled_stubs(features):
@@ -1947,7 +1961,18 @@ def register(ctx) -> None:
             _engine = _state().get("engine_obj")
             if _sid and _engine is not None and hasattr(_engine, "clear_observer"):
                 try:
-                    _engine.clear_observer(_sid)
+                    _clear_kwargs: dict[str, Any] = {}
+                    _payload_context = kwargs.get("session_context")
+                    try:
+                        _sc = _context_engine_module()._session_context
+                        _parsed_context = _sc.parse_session_context(_payload_context)
+                        if _parsed_context is not None and _parsed_context.session_id == _sid:
+                            _clear_kwargs["session_key"] = _sc.session_key(_parsed_context)
+                        if "session_key" not in inspect.signature(_engine.clear_observer).parameters:
+                            _clear_kwargs = {}
+                    except Exception:  # noqa: BLE001 - legacy clear still proceeds
+                        _clear_kwargs = {}
+                    _engine.clear_observer(_sid, **_clear_kwargs)
                 except Exception as _exc:  # noqa: BLE001 - cleanup must never break a turn
                     _swallow("clear_observer", _exc)
             if _sid:

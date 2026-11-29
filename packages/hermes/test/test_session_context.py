@@ -44,6 +44,24 @@ if "agent.context_engine" not in sys.modules:
         def select_context(self, request_messages, **kwargs):
             return None
 
+        def get_status(self):
+            last_prompt = max(self.last_prompt_tokens, 0)
+            return {
+                "last_prompt_tokens": last_prompt,
+                "threshold_tokens": self.threshold_tokens,
+                "context_length": self.context_length,
+                "usage_percent": min(100, last_prompt / self.context_length * 100)
+                if self.context_length else 0,
+                "compression_count": self.compression_count,
+            }
+
+        def on_session_reset(self):
+            self.last_prompt_tokens = 0
+            self.compression_count = 0
+
+        def bind_session_state(self, **kwargs):
+            return None
+
     _ce.ContextEngine = _Host
     sys.modules["agent"] = _agent
     sys.modules["agent.context_engine"] = _ce
@@ -207,6 +225,30 @@ class SessionContextValueTests(unittest.TestCase):
         tampered = sc.parse_session_context(context(effective_config_hash="sha256:" + "1" * 64))
         self.assertNotEqual(sc.session_context_hash(tampered), base)
 
+    def test_session_context_instance_is_revalidated_not_trusted(self):
+        forged = sc.SessionContext(session_id="s", profile_id="p", run_id=None,
+                                   generation=True, fencing_token=None,
+                                   effective_config_hash="sha256:" + "0" * 64)
+        self.assertIsNone(sc.parse_session_context(forged))
+        with self.assertRaises(sc.SessionContextError):
+            sc.canonical_session_context(forged)
+
+    def test_trailing_lf_is_rejected_by_every_grammar(self):
+        run = "sha256:" + "a" * 32 + "\n"
+        self.assertIsNone(sc.parse_session_context(context(run_id=run, fencing_token=1)))
+        self.assertIsNone(sc.parse_session_context(
+            context(effective_config_hash="sha256:" + "0" * 64 + "\n")))
+        self.assertIsNone(sc.parse_host_capabilities(capability(host_build="git:" + "a" * 40 + "\n")))
+        self.assertIsNone(sc.parse_host_capabilities(capability(contract_version="1.0.0\n")))
+        probe = sc.build_capability_probe(capability(), checks(), b"R", b"R",
+                                          "2026-11-29T12:00:01.000Z")
+        forged = dict(probe, request_before_sha256=probe["request_before_sha256"] + "\n")
+        core = dict(forged)
+        core.pop("probe_id")
+        core.pop("tested_at")
+        forged["probe_id"] = sc.digest(core)
+        self.assertIsNone(sc.parse_capability_probe(forged, capability()))
+
     def test_validate_generation(self):
         parsed = sc.parse_session_context(context(generation=7))
         self.assertTrue(sc.validate_generation(parsed, 7))
@@ -315,6 +357,17 @@ class CapabilityAndProbeTests(unittest.TestCase):
         # The validator refuses to run without a trusted capability object.
         self.assertIsNone(sc.parse_capability_probe(probe))
         self.assertIsNotNone(sc.parse_capability_probe(probe, capability()))
+
+    def test_parser_rejects_unsorted_checks_and_builder_canonicalizes(self):
+        probe = sc.build_capability_probe(capability(), list(reversed(checks())), b"R", b"R",
+                                          "2026-11-29T12:00:01.000Z")
+        self.assertEqual([entry["id"] for entry in probe["checks"]], sorted(sc.PROBE_CHECK_IDS))
+        unsorted_probe = dict(probe, checks=list(reversed(probe["checks"])))
+        core = dict(unsorted_probe)
+        core.pop("probe_id")
+        core.pop("tested_at")
+        unsorted_probe["probe_id"] = sc.digest(core)
+        self.assertIsNone(sc.parse_capability_probe(unsorted_probe, capability()))
 
     def test_probe_checks_are_mandatory_and_sorted(self):
         probe = sc.build_capability_probe(capability(), list(reversed(checks())), b"R", b"R",
@@ -503,6 +556,66 @@ class RuntimeRegistryTests(unittest.TestCase):
             self.assertTrue(set(errors) <= {"stale_session_context"}, (results, errors))
             self.assertTrue(set(results) <= {"registered", "replaced"}, (results, errors))
             self.assertEqual(self.ce.current_session_context("sess-1")["generation"], 2)
+
+
+    def test_committed_probe_generator_is_deterministic(self):
+        import importlib.util
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        spec = importlib.util.spec_from_file_location(
+            "ctxvm_probe_generator", root / "tools" / "emit_capability_probe.py")
+        generator = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        import sys
+        sys.modules["ctxvm_probe_generator"] = generator
+        spec.loader.exec_module(generator)
+        vector = (root / "test" / "vectors" / "capability-probe-request.json").read_bytes()
+        self.assertFalse(vector.endswith(b"\n"))
+        first = generator.build(capability(), vector, "2026-11-29T12:00:01.000Z", sc)
+        second = generator.build(capability(), vector, "2026-11-29T12:00:02.000Z", sc)
+        self.assertEqual(first["probe_id"], second["probe_id"])
+        self.assertEqual(first["request_before_sha256"], sc.digest_bytes(vector))
+        self.assertIsNotNone(sc.parse_capability_probe(first, capability()))
+
+    def test_context_bearing_delivery_is_partitioned_by_session_key(self):
+        from live import context_engine as ce
+        ce.clear_all_session_contexts()
+        a = self.ctx(profile_id="profile-a")
+        b = self.ctx(profile_id="profile-b")
+        ce.register_session_context(a)
+        ce.register_session_context(b)
+        key_a = sc.session_key(a)
+        key_b = sc.session_key(b)
+        seen_a, seen_b = [], []
+
+        def plan_a(payload, session_id=None, session_context=None):
+            seen_a.append(session_context)
+
+        def plan_b(payload, session_id=None, session_context=None):
+            seen_b.append(session_context)
+
+        engine = ce.build_engine(v_budget=24000)
+        engine.set_observer("sess-1", lambda p: None, plan_a, session_key=key_a)
+        engine.set_observer("sess-1", lambda p: None, plan_b, session_key=key_b)
+        pol = {"engine": "compressor", "home": "/nonexistent"}
+        engine._emit_shadow_plan(_messages(), pol, applied=False, session_id="sess-1",
+                                 session_context=a)
+        self.assertEqual(len(seen_a), 1)
+        self.assertEqual(seen_b, [])
+        engine._emit_shadow_plan(_messages(), pol, applied=False, session_id="sess-1",
+                                 session_context=b)
+        self.assertEqual(len(seen_b), 1)
+        self.assertIsNone(engine._observer_for("plan", "sess-1"), "ambiguous raw id is fail-closed")
+        self.assertIs(engine._observer_for("plan", "sess-1", session_key=key_a), plan_a)
+        ce.clear_all_session_contexts()
+
+    def test_nfd_profile_lookup_is_normalized(self):
+        from live import context_engine as ce
+        ce.clear_all_session_contexts()
+        self.assertEqual(ce.register_session_context(
+            self.ctx(profile_id="\u00e9")), "registered")
+        self.assertIsNotNone(ce.current_session_context("sess-1", "e\u0301"))
+        ce.clear_all_session_contexts()
 
 
 def _messages():
