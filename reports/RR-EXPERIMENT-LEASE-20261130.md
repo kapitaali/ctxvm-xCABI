@@ -113,3 +113,18 @@ Lease authority and proof channel only. No live-path wiring, scheduler, renewal 
 public export, or new cost/quality claim. The host remains the execution owner. AttemptBundle
 conservative paths are narrowed only when the proof is present and verified; absent proof still fails
 closed.
+
+## 9. Independent review fix1 (2026-11-30)
+
+Independent contract/store and integration/safety reviews returned BLOCKED on 30772ee. Fix1
+(1487441) addressed: (1) `quarantine_temp` rechecks final intent existence after acquiring
+`attempts/.publish.lock` for `.attempt-*.tmp` (addenda §0.6); (2) `issue_lease` no longer reports
+clean rejection when audit rollback truncate fails — it returns conflict if an authoritative lease
+exists, preserving fail-closed authority; (3) `_validate_intent` requires exact §0.1 intent fields
+(`schema`, `profile_id`, `attempt`, `shape`, `started_at`, etc.) and `check_quiescence` no longer
+defaults missing `profile_id`.
+
+Regressions added: truncate-failure fail-closed issue, partial-intent quiescence rejection, and
+post-publish-lock intent recheck for attempt-temp quarantine. Green: 31 targeted, full Hermes
+411 pass/7 skip/15 subtests in worktree (7 release-bin skips env-only), committed rehearsal 4/4.
+No live-path wiring, sync, restart, live call, corpus growth, publication, or push.
