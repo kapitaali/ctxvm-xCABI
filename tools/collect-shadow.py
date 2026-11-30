@@ -71,6 +71,9 @@ class Config:
     hermes_home: Optional[Path] = None
     profile_home: Optional[Path] = None
     test_mode: bool = False
+    store_root: Optional[Path] = None
+    lease: Optional[str] = None
+    owner_proof: Optional[Path] = None
 
 
 Runner = Callable[..., subprocess.CompletedProcess[str]]
@@ -1311,6 +1314,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--profile-home", type=Path, default=None)
     parser.add_argument("--preflight-only", action="store_true",
                         help="prove every preflight fact and exit without running a model session")
+    parser.add_argument("--store-root", type=Path, default=None,
+                        help="explicit Step 1 canonical store root")
+    parser.add_argument("--lease", default=None, help="experiment lease run id for Step 1 evidence")
+    parser.add_argument("--owner-proof", type=Path, default=None,
+                        help="ctxvm-owner-proof/v1 JSON for recovery/quarantine")
+    parser.add_argument("--reconcile", action="store_true",
+                        help="reconcile the explicit Step 1 store and exit")
     return parser
 
 
@@ -1325,6 +1335,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         profile_home=args.profile_home.resolve() if args.profile_home else None,
     )
     try:
+        if args.reconcile:
+            if not args.store_root:
+                raise PreflightError("--reconcile requires --store-root")
+            _pkg = ROOT / "packages" / "hermes"
+            if str(_pkg / "live") not in sys.path:
+                sys.path.insert(0, str(_pkg / "live"))
+            import collector_lifecycle
+            result = collector_lifecycle.reconcile(args.store_root.resolve())
+            print(json.dumps(result, sort_keys=True))
+            return 0 if not result.get("errors") else 3
         collector = Collector(cfg)
         if args.preflight_only:
             facts = collector.preflight()

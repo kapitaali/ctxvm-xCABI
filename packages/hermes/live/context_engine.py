@@ -80,7 +80,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Set, Tuple
 
 # Bumped with the adapter's wire behaviour; the host's effective-config hash includes it.
-PLUGIN_VERSION = "0.13.51"
+PLUGIN_VERSION = "0.13.52"
 
 try:  # package import (`live.context_engine`)
     from . import session_context as _session_context
