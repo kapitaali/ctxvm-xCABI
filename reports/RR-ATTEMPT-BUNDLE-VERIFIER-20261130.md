@@ -63,3 +63,19 @@ Full CI and committed rehearsal were run on the resulting tree.
 - No AttemptBundle is created for non-written outcomes; their receipts are still verifiable.
 - No causal, safety, cost, paging-quality, model-quality, determinism, availability, or redaction claim.
   `never_observed` remains right-censored.
+
+## 6. Review fix pass (2026-11-30)
+
+Independent contract/privacy/state review returned BLOCKED on the initial landing. Fix pass addressed
+cited blockers: mandatory `session_purity` check; no duplicate `canonical_records`; intent missing is
+terminal fail; record-set comparison is attempt-scoped and mismatches map to `canonical_records`; written
+receipt verification checks intent/link/link_id/bundle/receipt-store copy; `record_admission` requires
+durable intent, link, and receipt-store copy; freeze fsyncs manifest/staging dirs and enforces private
+member visibility; quarantine honors intent matching, lock contention, `--host-quiescent`, and CLI exit
+codes 0/1/2; reconciliation filters by `run_id`, counts distinct started intents, and computes admitted
+attempts from linked bundles with passing admissions; recovery acquires locks, derives terminal receipt
+counts from canonical records, and does not emit top-level receipt fields; duplicate JSON keys/member
+paths rejected; `unsupported_version` surfaced for verifier-version mismatch; lease proof binding checked.
+
+Verification after fix: 17 targeted tests pass; full Hermes plugin 383 passed, 7 skipped, 15 subtests.
+No live-path wiring, sync, restart, live call, corpus growth, publication, or push.

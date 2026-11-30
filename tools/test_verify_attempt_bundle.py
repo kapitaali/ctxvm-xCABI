@@ -52,7 +52,7 @@ def test_quarantine_and_recovery_cli(tmp_path):
     temp = tmp_path / "ctxvm-shadow" / "receipts" / f".receipt-{ab._hex(fixtures.ATTEMPT)}-abc123.tmp"
     temp.write_bytes(b"partial")
     proc = _run("--quarantine-temp", temp, "--store-root", tmp_path,
-                "--reason", "operator_resolved", "--json")
+                "--reason", "operator_resolved", "--host-quiescent", "--json")
     assert proc.returncode == 0
     assert json.loads(proc.stdout)["schema"] == ab.QUARANTINE_RESULT_SCHEMA
     proc = _run("--recover", "--store-root", tmp_path, "--json")

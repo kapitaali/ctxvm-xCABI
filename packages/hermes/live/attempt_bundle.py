@@ -1,8 +1,8 @@
 """Step 1 AttemptBundle freeze, verifier, receipt verification, and admission.
 
 Pure plugin/tool module. No live-path wiring, receipt minting, lease authority, or public export lives
-here. Mandatory checks that need an external oracle (trace schema, replay, coverage) are injected; absent
-or failing oracles fail closed, so no bundle is admitted without evidence.
+here. Mandatory checks that need an external oracle (trace schema, replay, coverage, shadow schema,
+session purity where host-attested) are injected; absent or failing oracles fail closed.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ import re
 import secrets
 import shutil
 import threading
+import unicodedata
 from pathlib import Path
 from typing import Any, Callable, Dict, Mapping, Optional, Sequence
 
@@ -49,6 +50,7 @@ QUARANTINE_RESULT_SCHEMA = "ctxvm-quarantine-result/v1"
 RECOVERY_RESULT_SCHEMA = "ctxvm-recovery-result/v1"
 VERIFIER_VERSION = "1.0.0"
 CONTRACT_VERSION = BUNDLE_SCHEMA
+REVISED = "2026-11-30"
 
 _DIGEST64 = re.compile(r"^sha256:[0-9a-f]{64}$")
 _DIGEST32 = re.compile(r"^sha256:[0-9a-f]{32}$")
@@ -56,8 +58,7 @@ _SEMVER = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 _TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _NONCE = re.compile(r"^[0-9a-f]{16}$")
-_REASON = re.compile(r"^[a-z_]+$")
-_QUARANTINE_REASONS = {"operator_resolved", "invalid_temp", "orphan_temp", "conflict_temp"}
+_GIT_BUILD = re.compile(r"^git:[0-9a-f]{40}$")
 _SHAPES = {"read-once-pressure", "deliberate-later-reread", "dependency-chain"}
 _OUTCOMES = {"not_invoked", "unbound", "rejected", "written"}
 _REJECTIONS = {
@@ -69,6 +70,7 @@ _FAILED_GATES = {
     "trace_schema", "replay", "coverage", "shadow_schema", "session_purity", "route",
     "fallback", "config", "lease", "fixture", "writer", "bundle_freeze", "attempt_interrupted",
 }
+_QUARANTINE_REASONS = {"operator_resolved", "invalid_temp", "orphan_temp", "conflict_temp"}
 _CHECK_IDS = (
     "attempt_intent", "bundle_digest", "bundle_link", "canonical_records", "config", "coverage",
     "fallback", "fixture", "lease", "manifest_schema", "member_digests", "prompt", "receipt",
@@ -98,6 +100,8 @@ _ERROR_CODES = {
     "bundle_link_missing", "bundle_link_mismatch", "bundle_conflict", "receipt_missing",
     "reconciliation_mismatch", "live_attempt", "unresolved_temp", "quarantine_path",
     "quarantine_pending", "quarantine_conflict", "quarantine_io",
+    "public_source_mismatch", "public_projection_mismatch", "public_schema",
+    "public_forbidden_field", "public_digest",
 }
 _WARNING_CODES = {"mirror_failed", "optional_stdout_missing", "optional_stderr_missing",
                   "timing_skew", "legacy_projection"}
@@ -108,8 +112,9 @@ class BundleError(ValueError):
     """Finite reason-coded validation/IO failure."""
 
     def __init__(self, reason: str) -> None:
-        super().__init__(reason)
-        self.reason = reason if reason in _ERROR_CODES else "io_error"
+        code = reason if reason in _ERROR_CODES else "io_error"
+        super().__init__(code)
+        self.reason = code
 
 
 def _digest(value: Any) -> str:
@@ -131,25 +136,46 @@ def _finite_message(check_id: str, code: str) -> str:
 def _error(code: str, path: Optional[str] = None, check_id: str = "usage") -> Dict[str, Any]:
     if code not in _ERROR_CODES:
         code = "io_error"
-    return {"code": code, "path": path, "message": _finite_message(check_id, code)}
+    path_value = path if path is None or (isinstance(path, str) and _safe_relative_path(path)) else None
+    return {"code": code, "path": path_value, "message": _finite_message(check_id, code)}
+
+
+def _warning(code: str, path: Optional[str] = None, message: str = "warning") -> Dict[str, Any]:
+    if code not in _WARNING_CODES:
+        code = "timing_skew"
+    path_value = path if path is None or (isinstance(path, str) and _safe_relative_path(path)) else None
+    msg = "".join(ch for ch in str(message) if ord(ch) >= 32)[:512]
+    return {"code": code, "path": path_value, "message": msg or "warning"}
 
 
 def _check(check_id: str, ok: bool, code: str = "io_error", mandatory: bool = True,
            skipped: bool = False) -> Dict[str, Any]:
-    status = "skip" if skipped else ("pass" if ok and not skipped else "fail")
-    if skipped and mandatory:
-        status = "fail"  # a skipped mandatory check is invalid
-    return {"id": check_id, "status": status, "mandatory": mandatory,
-            "error_code": None if status == "pass" else code}
+    status = "skip" if skipped else ("pass" if ok else "fail")
+    if status == "skip" and mandatory:
+        status = "fail"
+    error_code = None if status == "pass" else code
+    return {"id": check_id, "status": status, "mandatory": bool(mandatory), "error_code": error_code}
 
 
 def _sort_entries(entries: Sequence[Dict[str, Any]]) -> list:
-    def key(item: Dict[str, Any]):
-        path = item.get("path")
-        return (item.get("code", ""), (0, "") if path is None else (1, str(path)),
-                item.get("message", ""))
-    return sorted({(item.get("code"), item.get("path"), item.get("message")): item
-                   for item in entries}.values(), key=key)
+    dedup: Dict[tuple, Dict[str, Any]] = {}
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        key = (item.get("code"), item.get("path"), item.get("message"))
+        dedup[key] = {
+            "code": item.get("code"),
+            "path": item.get("path"),
+            "message": item.get("message"),
+        }
+    return sorted(
+        dedup.values(),
+        key=lambda item: (
+            str(item.get("code", "")),
+            (0, b"") if item.get("path") is None else (1, str(item.get("path")).encode("utf-8")),
+            str(item.get("message", "")).encode("utf-8"),
+        ),
+    )
 
 
 def _safe_relative_path(value: Any) -> bool:
@@ -165,9 +191,6 @@ def _safe_relative_path(value: Any) -> bool:
     return True
 
 
-import unicodedata  # noqa: E402  (kept near use to avoid import-order noise)
-
-
 def _validate_int(value: Any, *, minimum: int = 0, maximum: Optional[int] = None) -> bool:
     return (isinstance(value, int) and not isinstance(value, bool)
             and value >= minimum and (maximum is None or value <= maximum))
@@ -175,6 +198,50 @@ def _validate_int(value: Any, *, minimum: int = 0, maximum: Optional[int] = None
 
 def _validate_timestamp(value: Any) -> bool:
     return isinstance(value, str) and bool(_TIMESTAMP.fullmatch(value))
+
+
+def _reject_duplicate_keys(reason: str):
+    def hook(pairs: list) -> Dict[str, Any]:
+        obj: Dict[str, Any] = {}
+        for key, value in pairs:
+            if key in obj:
+                raise BundleError(reason)
+            obj[key] = value
+        return obj
+    return hook
+
+
+def _read_json(path: Path, *, reason: str = "io_error") -> Dict[str, Any]:
+    try:
+        text = path.read_text(encoding="utf-8")
+        value = json.loads(text, object_pairs_hook=_reject_duplicate_keys(reason))
+    except BundleError:
+        raise
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise BundleError(reason) from exc
+    if not isinstance(value, dict):
+        raise BundleError(reason)
+    return value
+
+
+def _sha256_file(path: Path) -> str:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError as exc:
+        raise BundleError("io_error") from exc
+
+
+def _fsync_dir(path: Path) -> None:
+    try:
+        fd = os.open(str(path), os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
 
 
 def validate_receipt(value: Any) -> Dict[str, Any]:
@@ -223,7 +290,8 @@ def validate_receipt(value: Any) -> Dict[str, Any]:
     if not isinstance(timings, dict) or set(timings) != set(_TIMING_KEYS) or \
             any(not _validate_int(timings[key]) for key in _TIMING_KEYS):
         raise BundleError("receipt_schema")
-    verify_receipt_timing(value)
+    if not verify_receipt_timing(value):
+        raise BundleError("receipt_schema")
     verify_outcome_invariants(value)
     core = {key: item for key, item in value.items() if key != "receipt_id"}
     if value["receipt_id"] != _digest(core):
@@ -238,8 +306,7 @@ def verify_receipt_timing(receipt: Any) -> bool:
         if not (_validate_timestamp(started) and _validate_timestamp(ended)) or started > ended:
             return False
         timings = receipt["timings"]
-        return (timings["total_ms"] == timings["preflight_ms"] + timings["attempt_ms"]
-                + timings["freeze_ms"])
+        return timings["total_ms"] == timings["preflight_ms"] + timings["attempt_ms"] + timings["freeze_ms"]
     except Exception:
         return False
 
@@ -248,38 +315,31 @@ def verify_outcome_invariants(receipt: Mapping[str, Any]) -> bool:
     """Pure B.3 outcome/count invariants."""
     counts, timings = receipt["counts"], receipt["timings"]
     outcome = receipt["outcome"]
+    opportunity = ("page_opportunities", "later_tool_recall_opportunities",
+                   "later_identifier_scan_opportunities", "never_observed_opportunities",
+                   "ambiguous_opportunities")
+    base_zero = {"plan_attempts", "records_written", "unbound", "rejected", "selections",
+                 "dropped_records", "dropped_pages"}
     if outcome == "not_invoked":
-        ok = (counts["plan_attempts"] == 0 and counts["records_written"] == 0
-              and counts["unbound"] == 0 and counts["rejected"] == 0
-              and all(counts[key] == 0 for key in _COUNT_KEYS[4:]) and timings["freeze_ms"] == 0)
+        ok = (all(counts[key] == 0 for key in base_zero)
+              and all(counts[key] == 0 for key in opportunity)
+              and timings["freeze_ms"] == 0)
     elif outcome == "unbound":
         ok = (counts["plan_attempts"] >= 1 and counts["records_written"] == 0
-              and counts["unbound"] >= 1 and all(counts[key] == 0 for key in _COUNT_KEYS[4:])
+              and counts["unbound"] >= 1 and counts["rejected"] == 0
+              and all(counts[key] == 0 for key in ("selections", "dropped_records", "dropped_pages"))
+              and all(counts[key] == 0 for key in opportunity)
               and timings["freeze_ms"] == 0)
     elif outcome == "rejected":
-        ok = bool(receipt["rejection_reason"]) and bool(
-            counts["rejected"] >= 1 or receipt["failed_gates"]
-            or receipt["auth_model_failure"] or receipt["model_provider_failure"])
+        ok = (bool(receipt["rejection_reason"])
+              and bool(counts["rejected"] >= 1 or receipt["failed_gates"]
+                       or receipt["auth_model_failure"] or receipt["model_provider_failure"]))
     else:
-        ok = counts["records_written"] >= 1 and receipt["rejection_reason"] is None
+        ok = (counts["records_written"] >= 1 and counts["unbound"] == 0
+              and receipt["rejection_reason"] is None)
     if not ok:
         raise BundleError("receipt_outcome")
     return True
-
-
-def validate_manifest(value: Any) -> Dict[str, Any]:
-    """Validate manifest.json including recomputed bundle_id."""
-    if not isinstance(value, dict):
-        raise BundleError("manifest_schema")
-    top = set(_manifest_core_fields()) | {"bundle_id"}
-    if set(value) != top or value.get("schema") != MANIFEST_SCHEMA:
-        raise BundleError("manifest_schema")
-    if not isinstance(value.get("bundle_id"), str) or not _DIGEST64.fullmatch(value["bundle_id"]):
-        raise BundleError("manifest_digest")
-    _validate_manifest_core(value)
-    if value["bundle_id"] != _digest(_manifest_core_fields_value(value)):
-        raise BundleError("manifest_digest")
-    return dict(value)
 
 
 def _manifest_core_fields() -> Sequence[str]:
@@ -292,33 +352,62 @@ def _manifest_core_fields_value(value: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 def _validate_manifest_core(value: Mapping[str, Any]) -> None:
+    if value.get("schema") != MANIFEST_SCHEMA:
+        raise BundleError("manifest_schema")
     if not _validate_timestamp(value.get("created_at")):
         raise BundleError("manifest_schema")
     for field in ("attempt_id", "receipt_id", "session_context_hash"):
         if not isinstance(value.get(field), str) or not _DIGEST64.fullmatch(value[field]):
             raise BundleError("manifest_schema")
-    if not isinstance(value.get("experiment"), bool) or value.get("verifier_version") != VERIFIER_VERSION:
+    if not isinstance(value.get("experiment"), bool):
         raise BundleError("manifest_schema")
+    ver = value.get("verifier_version")
+    if not isinstance(ver, str) or not _SEMVER.fullmatch(ver):
+        raise BundleError("manifest_schema")
+    if ver != VERIFIER_VERSION:
+        raise BundleError("unsupported_version")
     lease_id = value.get("lease_id")
     if lease_id is not None and (not isinstance(lease_id, str) or not _DIGEST32.fullmatch(lease_id)):
+        raise BundleError("manifest_schema")
+    if bool(value["experiment"]) != (lease_id is not None):
         raise BundleError("manifest_schema")
     if not _validate_int(value.get("generation"), minimum=1, maximum=2 ** 63 - 1):
         raise BundleError("manifest_schema")
     members = value.get("members")
     if not isinstance(members, list):
         raise BundleError("manifest_schema")
-    paths = [member.get("path") for member in members if isinstance(member, dict)]
-    if (len(paths) != len(members) or paths != sorted(paths)
-            or any(not _safe_relative_path(path) for path in paths)):
-        raise BundleError("manifest_schema")
+    paths = []
     for member in members:
-        if set(member) != {"path", "bytes", "sha256", "required", "visibility"}:
+        if not isinstance(member, dict) or set(member) != {"path", "bytes", "sha256", "required", "visibility"}:
             raise BundleError("manifest_schema")
+        name = member.get("path")
+        if not _safe_relative_path(name):
+            raise BundleError("manifest_schema")
+        paths.append(name)
         if not _validate_int(member["bytes"]) or not isinstance(member["sha256"], str) or \
                 not _HEX64.fullmatch(member["sha256"]):
             raise BundleError("manifest_schema")
-        if not isinstance(member["required"], bool) or member["visibility"] not in ("private", "public"):
+        if not isinstance(member["required"], bool):
             raise BundleError("manifest_schema")
+        if member["visibility"] != "private":
+            raise BundleError("manifest_schema")
+    if len(paths) != len(set(paths)) or paths != sorted(paths):
+        raise BundleError("manifest_schema")
+
+
+def validate_manifest(value: Any) -> Dict[str, Any]:
+    """Validate manifest.json including recomputed bundle_id."""
+    if not isinstance(value, dict):
+        raise BundleError("manifest_schema")
+    top = set(_manifest_core_fields()) | {"bundle_id"}
+    if set(value) != top:
+        raise BundleError("manifest_schema")
+    if not isinstance(value.get("bundle_id"), str) or not _DIGEST64.fullmatch(value["bundle_id"]):
+        raise BundleError("manifest_digest")
+    _validate_manifest_core(value)
+    if value["bundle_id"] != _digest(_manifest_core_fields_value(value)):
+        raise BundleError("manifest_digest")
+    return dict(value)
 
 
 def validate_route_proof(value: Any) -> Dict[str, Any]:
@@ -327,6 +416,8 @@ def validate_route_proof(value: Any) -> Dict[str, Any]:
            "host_build", "plugin_version", "lease_proof"}
     if not isinstance(value, dict) or set(value) != top or value.get("schema") != "ctxvm-route-proof/v1":
         raise BundleError("route_mismatch")
+    if not isinstance(value.get("session_context_hash"), str) or not _DIGEST64.fullmatch(value["session_context_hash"]):
+        raise BundleError("route_mismatch")
     for field in ("requested_model", "observed_model", "requested_provider", "observed_provider"):
         if not isinstance(value.get(field), str) or not value[field]:
             raise BundleError("route_mismatch")
@@ -334,7 +425,7 @@ def validate_route_proof(value: Any) -> Dict[str, Any]:
         raise BundleError("route_mismatch")
     if not isinstance(value.get("exact_match"), bool) or not isinstance(value.get("fallback_active"), bool):
         raise BundleError("route_mismatch")
-    if not isinstance(value.get("host_build"), str) or not re.fullmatch(r"git:[0-9a-f]{40}", value["host_build"]):
+    if not isinstance(value.get("host_build"), str) or not _GIT_BUILD.fullmatch(value["host_build"]):
         raise BundleError("route_mismatch")
     if not isinstance(value.get("plugin_version"), str) or not _SEMVER.fullmatch(value["plugin_version"]):
         raise BundleError("route_mismatch")
@@ -352,7 +443,7 @@ def validate_route_proof(value: Any) -> Dict[str, Any]:
             raise BundleError("lease_stale")
         if not _validate_timestamp(proof.get("verified_at")) or proof.get("status_at_verification") != "active":
             raise BundleError("lease_stale")
-        if not isinstance(proof.get("host_build"), str) or not re.fullmatch(r"git:[0-9a-f]{40}", proof["host_build"]):
+        if not isinstance(proof.get("host_build"), str) or not _GIT_BUILD.fullmatch(proof["host_build"]):
             raise BundleError("lease_stale")
     return dict(value)
 
@@ -367,11 +458,15 @@ def validate_effective_config(value: Any) -> Dict[str, Any]:
     values, ordered = value.get("values"), value.get("ordered_values")
     if not isinstance(values, dict) or not isinstance(ordered, list) or len(ordered) != 16:
         raise BundleError("config_hash")
-    if ordered != [values[name] for name in [
-            "session_context_schema", "host_capability_schema", "resolver_version", "host_build",
-            "plugin_version", "profile_id", "engine", "budget_tokens", "selection_mode",
-            "shadow_selection", "stub_mode", "trace_dir_id", "hook_timeout_ms",
-            "hook_dispatch_mode", "fallback_provider_digest", "fallback_model_digest"]]:
+    expected_order = [
+        "session_context_schema", "host_capability_schema", "resolver_version", "host_build",
+        "plugin_version", "profile_id", "engine", "budget_tokens", "selection_mode",
+        "shadow_selection", "stub_mode", "trace_dir_id", "hook_timeout_ms",
+        "hook_dispatch_mode", "fallback_provider_digest", "fallback_model_digest",
+    ]
+    if set(values) != set(expected_order):
+        raise BundleError("config_hash")
+    if ordered != [values[name] for name in expected_order]:
         raise BundleError("config_hash")
     if value.get("effective_config_hash") != _digest(ordered):
         raise BundleError("config_hash")
@@ -408,23 +503,6 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-def _read_json(path: Path) -> Dict[str, Any]:
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise BundleError("io_error") from exc
-    if not isinstance(value, dict):
-        raise BundleError("io_error")
-    return value
-
-
-def _sha256_file(path: Path) -> str:
-    try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
-    except OSError as exc:
-        raise BundleError("io_error") from exc
-
-
 def _record_map(bundle: Path) -> Dict[str, str]:
     records: Dict[str, str] = {}
     directory = bundle / "records"
@@ -432,47 +510,73 @@ def _record_map(bundle: Path) -> Dict[str, str]:
         return records
     for path in sorted(directory.glob("*.json")):
         try:
-            envelope = _read_json(path)
-            validated = _cs.canonical_record_bytes(envelope)
-            if path.read_bytes() != validated:
+            envelope = _read_json(path, reason="canonical_record_schema")
+            raw = path.read_bytes()
+            if raw != _cs.canonical_record_bytes(envelope):
                 raise BundleError("canonical_record_mismatch")
             rid = envelope["record_id"]
-            if not isinstance(rid, str) or not _DIGEST64.fullmatch(rid):
-                raise BundleError("canonical_record_schema")
-            records[rid] = _sha256_file(path)
+            records[rid] = hashlib.sha256(raw).hexdigest()
         except (_cs.CanonicalRecordError, _sc.SessionContextError) as exc:
             raise BundleError("canonical_record_schema") from exc
     return records
 
 
+def _store_record_map(store_root: Path, attempt_id: str) -> Dict[str, str]:
+    stored: Dict[str, str] = {}
+    sessions = store_root / "ctxvm-shadow" / "sessions"
+    if not sessions.is_dir():
+        return stored
+    for path in sorted(sessions.rglob("*.json")):
+        if path.parent.name != "records" or not _HEX64.fullmatch(path.stem):
+            continue
+        try:
+            envelope = _read_json(path, reason="canonical_record_schema")
+            raw = path.read_bytes()
+            expected = _cs.canonical_record_bytes(envelope)
+        except (_cs.CanonicalRecordError, _sc.SessionContextError) as exc:
+            raise BundleError("canonical_record_schema") from exc
+        if envelope.get("attempt_id") != attempt_id:
+            continue
+        if raw != expected:
+            raise BundleError("canonical_record_mismatch")
+        rid = envelope["record_id"]
+        if rid != "sha256:" + path.stem:
+            raise BundleError("canonical_record_mismatch")
+        stored[rid] = hashlib.sha256(raw).hexdigest()
+    return stored
+
+
 def verify_bundle_record_set(bundle_path: Any, store_root: Any) -> Dict[str, Any]:
-    """Pure bundled-record vs canonical-store comparison (no link/receipt required)."""
+    """Pure bundled-record vs canonical-store comparison for the bundle's attempt (no link/receipt required)."""
     bundle, root = Path(bundle_path), Path(store_root)
     if not root.is_absolute() or not root.is_dir():
         raise BundleError("usage")
+    manifest = validate_manifest(_read_json(bundle / "manifest.json", reason="manifest_schema"))
+    attempt_id = manifest["attempt_id"]
     bundled = _record_map(bundle)
-    stored: Dict[str, str] = {}
-    sessions = root / "ctxvm-shadow" / "sessions"
-    if sessions.is_dir():
-        for path in sorted(sessions.rglob("*.json")):
-            if path.parent.name == "records":
-                rid = path.stem
-                if _HEX64.fullmatch(rid):
-                    stored["sha256:" + rid] = _sha256_file(path)
+    stored = _store_record_map(root, attempt_id)
     if bundled != stored:
         raise BundleError("canonical_record_mismatch")
-    return {"schema": "ctxvm-record-set-verification/v1", "records": dict(sorted(bundled.items()))}
+    return {"schema": "ctxvm-record-set-verification/v1", "attempt_id": attempt_id,
+            "records": dict(sorted(bundled.items()))}
 
 
 def _verification_result(bundle_id: Optional[str], checks: Sequence[Dict[str, Any]],
                          errors: Sequence[Dict[str, Any]], warnings: Sequence[Dict[str, Any]],
                          *, incomplete: bool = False) -> Dict[str, Any]:
-    ordered = sorted(checks, key=lambda item: item["id"])
-    mandatory_bad = [item for item in ordered if item["mandatory"]
-                     and item["status"] in ("fail", "skip")]
-    if incomplete and not errors:
+    by_id: Dict[str, Dict[str, Any]] = {}
+    for item in checks:
+        if isinstance(item, dict) and item.get("id") in _CHECK_IDS:
+            by_id[item["id"]] = dict(item)
+    ordered = [by_id[cid] for cid in sorted(by_id)]
+    mandatory_bad = [item for item in ordered
+                     if item.get("mandatory") and item.get("status") in ("fail", "skip")]
+    has_errors = bool(errors)
+    if has_errors or (mandatory_bad and not incomplete):
+        status = "fail"
+    elif incomplete:
         status = "incomplete"
-    elif mandatory_bad or errors:
+    elif mandatory_bad:
         status = "fail"
     else:
         status = "pass"
@@ -494,6 +598,10 @@ def _verification_result(bundle_id: Optional[str], checks: Sequence[Dict[str, An
 Checker = Callable[[Path, Mapping[str, bytes]], bool]
 
 
+def _bundle_read_json(bundle: Path, name: str, reason: str) -> Dict[str, Any]:
+    return _read_json(bundle / name, reason=reason)
+
+
 def verify_bundle_internal(path: Any, *, checkers: Optional[Mapping[str, Checker]] = None) -> Dict[str, Any]:
     """Validate only the immutable bundle; no external store state is read."""
     bundle = Path(path)
@@ -502,24 +610,34 @@ def verify_bundle_internal(path: Any, *, checkers: Optional[Mapping[str, Checker
     errors: list = []
     warnings: list = []
     manifest: Optional[Dict[str, Any]] = None
-    receipt: Optional[Dict[str, Any]] = None
     members: Dict[str, bytes] = {}
+    records: Dict[str, str] = {}
+    context = None
+
     try:
-        manifest = validate_manifest(_read_json(bundle / "manifest.json"))
+        manifest = validate_manifest(_read_json(bundle / "manifest.json", reason="manifest_schema"))
         checks.append(_check("manifest_schema", True))
         checks.append(_check("bundle_digest", True))
     except BundleError as exc:
-        checks.append(_check("manifest_schema", False, exc.reason))
-        checks.append(_check("bundle_digest", False, exc.reason))
-        errors.append(_error(exc.reason, "manifest.json", "manifest_schema"))
+        code = exc.reason
+        checks.append(_check("manifest_schema", False, code))
+        checks.append(_check("bundle_digest", False, code if code in {"manifest_digest", "unsupported_version"} else "manifest_digest"))
+        errors.append(_error(code, "manifest.json", "manifest_schema"))
+        # Ensure mandatory check ids exist for a well-formed failure result.
+        for cid in _CHECK_IDS:
+            if not any(c.get("id") == cid for c in checks):
+                checks.append(_check(cid, False, code, mandatory=(cid not in {"fixture", "prompt"}),
+                                     skipped=True))
         return _verification_result(None, checks, errors, warnings)
 
     missing = [item["path"] for item in manifest["members"] if not (bundle / item["path"]).is_file()]
     if missing:
         checks.append(_check("required_members", False, "member_missing"))
-        errors.append(_error("member_missing", missing[0], "required_members"))
+        for name in missing:
+            errors.append(_error("member_missing", name, "required_members"))
     else:
         checks.append(_check("required_members", True))
+
     digest_ok = True
     for item in manifest["members"]:
         name = item["path"]
@@ -534,8 +652,9 @@ def verify_bundle_internal(path: Any, *, checkers: Optional[Mapping[str, Checker
             errors.append(_error("member_missing", name, "member_digests"))
     checks.append(_check("member_digests", digest_ok, "member_digest"))
 
+    # External/oracular mandatory checks: injected, fail closed.
     for check_id, default_code in (("trace_schema", "trace_schema"), ("replay", "replay_divergence"),
-                                  ("coverage", "coverage_mismatch"), ("shadow_schema", "shadow_schema")):
+                                   ("coverage", "coverage_mismatch"), ("shadow_schema", "shadow_schema")):
         checker = checkers.get(check_id)
         if checker is None:
             checks.append(_check(check_id, False, default_code, skipped=True))
@@ -549,53 +668,132 @@ def verify_bundle_internal(path: Any, *, checkers: Optional[Mapping[str, Checker
             if not ok:
                 errors.append(_error(default_code, None, check_id))
 
+    # Session context
     try:
         context = _sc.parse_session_context(json.loads(members["session-context.json"].decode("utf-8")))
-        if context is None or _sc.session_context_hash(context) != manifest["session_context_hash"]:
+        if context is None:
+            raise BundleError("session_context_schema")
+        if _sc.session_context_hash(context) != manifest["session_context_hash"]:
             raise BundleError("session_context_hash")
         checks.append(_check("session_context", True))
     except (BundleError, _sc.SessionContextError, KeyError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         code = exc.reason if isinstance(exc, BundleError) else "session_context_schema"
         checks.append(_check("session_context", False, code))
         errors.append(_error(code, "session-context.json", "session_context"))
+        context = None
 
+    # Canonical records
     try:
         records = _record_map(bundle)
-        for path in sorted((bundle / "records").glob("*.json")):
-            envelope = json.loads(path.read_text(encoding="utf-8"))
-            if (envelope.get("attempt_id") != manifest["attempt_id"]
-                    or envelope.get("session_context_hash") != manifest["session_context_hash"]):
-                raise BundleError("canonical_record_mismatch")
-        checks.append(_check("canonical_records", True))
-    except (BundleError, _sc.SessionContextError, OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        rec_ok = True
+        for rid, path in sorted((rid, bundle / "records" / f"{_hex(rid)}.json") for rid in records):
+            envelope = _read_json(path, reason="canonical_record_schema")
+            if envelope.get("attempt_id") != manifest["attempt_id"]:
+                rec_ok = False
+                errors.append(_error("canonical_record_mismatch", f"records/{_hex(rid)}.json", "canonical_records"))
+            if envelope.get("session_context_hash") != manifest["session_context_hash"]:
+                rec_ok = False
+                errors.append(_error("canonical_record_mismatch", f"records/{_hex(rid)}.json", "canonical_records"))
+            if context is not None and envelope.get("session_key") != _sc.session_key(context):
+                rec_ok = False
+                errors.append(_error("session_purity", f"records/{_hex(rid)}.json", "canonical_records"))
+        checks.append(_check("canonical_records", rec_ok, "canonical_record_mismatch"))
+    except (BundleError, _cs.CanonicalRecordError, _sc.SessionContextError, OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         code = exc.reason if isinstance(exc, BundleError) else "canonical_record_schema"
         checks.append(_check("canonical_records", False, code))
         errors.append(_error(code, "records", "canonical_records"))
         records = {}
 
+    # Session purity (mandatory)
+    purity_checker = checkers.get("session_purity")
+    if purity_checker is not None:
+        try:
+            purity_ok = bool(purity_checker(bundle, members))
+        except Exception:
+            purity_ok = False
+        checks.append(_check("session_purity", purity_ok, "session_purity"))
+        if not purity_ok:
+            errors.append(_error("session_purity", None, "session_purity"))
+    else:
+        purity_ok = True
+        if context is None:
+            purity_ok = False
+        else:
+            seen_session_keys = set()
+            for rid in records:
+                try:
+                    envelope = _read_json(bundle / "records" / f"{_hex(rid)}.json", reason="canonical_record_schema")
+                except BundleError:
+                    purity_ok = False
+                    continue
+                seen_session_keys.add(envelope.get("session_key"))
+                if envelope.get("session_context_hash") != manifest["session_context_hash"]:
+                    purity_ok = False
+                if envelope.get("attempt_id") != manifest["attempt_id"]:
+                    purity_ok = False
+            if seen_session_keys and seen_session_keys != {_sc.session_key(context)}:
+                purity_ok = False
+        checks.append(_check("session_purity", purity_ok, "session_purity"))
+        if not purity_ok:
+            errors.append(_error("session_purity", None, "session_purity"))
+
+    # Route/fallback/lease
     try:
         route = validate_route_proof(json.loads(members["route-proof.json"].decode("utf-8")))
-        checks.append(_check("route", route["exact_match"] is True, "route_mismatch"))
-        checks.append(_check("fallback", route["fallback_active"] is False, "fallback_active"))
-        if not route["exact_match"]:
+        route_ok = route["exact_match"] is True
+        fallback_ok = route["fallback_active"] is False
+        checks.append(_check("route", route_ok, "route_mismatch"))
+        checks.append(_check("fallback", fallback_ok, "fallback_active"))
+        if not route_ok:
             errors.append(_error("route_mismatch", "route-proof.json", "route"))
-        if route["fallback_active"]:
+        if not fallback_ok:
             errors.append(_error("fallback_active", "route-proof.json", "fallback"))
         if route["session_context_hash"] != manifest["session_context_hash"]:
-            raise BundleError("session_context_hash")
-        lease_ok = (route["lease_proof"] is not None) if manifest["experiment"] else \
-                   (route["lease_proof"] is None)
-        checks.append(_check("lease", lease_ok, "lease_missing", mandatory=manifest["experiment"]))
+            for c in checks:
+                if c.get("id") == "session_context":
+                    c.update(_check("session_context", False, "session_context_hash"))
+                    break
+            else:
+                checks.append(_check("session_context", False, "session_context_hash"))
+            errors.append(_error("session_context_hash", "route-proof.json", "session_context"))
+        lease_ok = True
+        lease_code = "lease_missing"
+        proof = route.get("lease_proof")
+        if manifest["experiment"]:
+            if proof is None:
+                lease_ok = False
+                lease_code = "lease_missing"
+            else:
+                if proof.get("run_id") != manifest.get("lease_id"):
+                    lease_ok = False
+                    lease_code = "lease_stale"
+                if context is not None:
+                    if proof.get("run_id") != context.run_id:
+                        lease_ok = False
+                        lease_code = "lease_stale"
+                    if proof.get("fencing_token") != context.fencing_token:
+                        lease_ok = False
+                        lease_code = "lease_stale"
+                if proof.get("status_at_verification") != "active":
+                    lease_ok = False
+                    lease_code = "lease_stale"
+        else:
+            if proof is not None or manifest.get("lease_id") is not None:
+                lease_ok = False
+                lease_code = "lease_stale"
+        checks.append(_check("lease", lease_ok, lease_code, mandatory=bool(manifest["experiment"])))
         if not lease_ok:
-            errors.append(_error("lease_missing" if manifest["experiment"] else "lease_stale",
-                                 "route-proof.json", "lease"))
+            errors.append(_error(lease_code, "route-proof.json", "lease"))
     except (BundleError, KeyError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         code = exc.reason if isinstance(exc, BundleError) else "route_mismatch"
-        checks.append(_check("route", False, code))
-        checks.append(_check("fallback", False, code))
-        checks.append(_check("lease", False, code, mandatory=manifest["experiment"]))
+        if not any(c.get("id") == "route" for c in checks):
+            checks.append(_check("route", False, code))
+        if not any(c.get("id") == "fallback" for c in checks):
+            checks.append(_check("fallback", False, code))
+        checks.append(_check("lease", False, code, mandatory=bool(manifest["experiment"])))
         errors.append(_error(code, "route-proof.json", "route"))
 
+    # Config
     try:
         config = validate_effective_config(json.loads(members["effective-config.json"].decode("utf-8")))
         ok = config["session_context_hash"] == manifest["session_context_hash"]
@@ -607,9 +805,13 @@ def verify_bundle_internal(path: Any, *, checkers: Optional[Mapping[str, Checker
         checks.append(_check("config", False, code))
         errors.append(_error(code, "effective-config.json", "config"))
 
+    # Receipt
+    receipt = None
     try:
         receipt = validate_receipt(json.loads(members["receipt.json"].decode("utf-8")))
-        ok = (receipt["outcome"] == "written" and receipt["receipt_id"] == manifest["receipt_id"]
+        ok = (receipt["outcome"] == "written"
+              and receipt["receipt_id"] == manifest["receipt_id"]
+              and receipt["attempt_id"] == manifest["attempt_id"]
               and len(records) == receipt["counts"]["records_written"])
         checks.append(_check("receipt", ok, "receipt_mismatch"))
         if not ok:
@@ -619,32 +821,26 @@ def verify_bundle_internal(path: Any, *, checkers: Optional[Mapping[str, Checker
         checks.append(_check("receipt", False, code))
         errors.append(_error(code, "receipt.json", "receipt"))
 
+    # Fixture/prompt (optional)
     if "fixture-manifest.json" in members:
         try:
             fixture = validate_fixture_manifest(json.loads(members["fixture-manifest.json"].decode("utf-8")))
             prompt = members.get("prompt.txt", b"")
-            ok = hashlib.sha256(prompt).hexdigest() == _hex(fixture["prompt_sha256"])
-            checks.append(_check("fixture", True, "fixture_schema"))
-            checks.append(_check("prompt", ok, "prompt_hash"))
-            if not ok:
+            prompt_ok = hashlib.sha256(prompt).hexdigest() == _hex(fixture["prompt_sha256"])
+            checks.append(_check("fixture", True, "fixture_schema", mandatory=False))
+            checks.append(_check("prompt", prompt_ok, "prompt_hash", mandatory=False))
+            if not prompt_ok:
                 errors.append(_error("prompt_hash", "prompt.txt", "prompt"))
         except (BundleError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             code = exc.reason if isinstance(exc, BundleError) else "fixture_schema"
-            checks.append(_check("fixture", False, code))
-            checks.append(_check("prompt", False, code))
+            checks.append(_check("fixture", False, code, mandatory=False))
+            checks.append(_check("prompt", False, code, mandatory=False))
             errors.append(_error(code, "fixture-manifest.json", "fixture"))
     else:
         checks.append(_check("fixture", True, "fixture_schema", mandatory=False, skipped=True))
         checks.append(_check("prompt", True, "prompt_hash", mandatory=False, skipped=True))
 
     return _verification_result(manifest["bundle_id"], checks, errors, warnings)
-
-
-_VISIBILITY = {
-    "trace.jsonl": "private", "coverage.json": "public", "shadow-delta.jsonl": "public",
-    "route-proof.json": "public", "effective-config.json": "public", "receipt.json": "public",
-    "session-context.json": "private",
-}
 
 
 def freeze_bundle(*, store_root: Any, attempt_id: Any, receipt: Any,
@@ -662,30 +858,41 @@ def freeze_bundle(*, store_root: Any, attempt_id: Any, receipt: Any,
         raise BundleError("member_missing")
     prepared: Dict[str, bytes] = {}
     for name, raw in members.items():
-        if not _safe_relative_path(name) or name == "manifest.json" or not isinstance(raw, bytes):
+        if not _safe_relative_path(name) or name == "manifest.json" or not isinstance(raw, (bytes, bytearray)):
             raise BundleError("member_missing")
-        prepared[name] = raw
+        prepared[name] = bytes(raw)
     for required in FREEZE_MEMBERS:
         if required not in prepared:
             raise BundleError("member_missing")
+    # Ensure receipt/session context bytes are the exact provided members when present? No, caller owns.
     if _hex(receipt_value["attempt_id"]) != _hex(str(attempt_id)):
         raise BundleError("attempt_id")
     context_hash = _sc.session_context_hash(context)
-    member_entries = [{
-        "path": name, "bytes": len(prepared[name]),
-        "sha256": hashlib.sha256(prepared[name]).hexdigest(),
-        "required": True, "visibility": _VISIBILITY.get(name, "private"),
-    } for name in sorted(prepared)]
+    member_entries = []
+    for name in sorted(prepared):
+        member_entries.append({
+            "path": name,
+            "bytes": len(prepared[name]),
+            "sha256": hashlib.sha256(prepared[name]).hexdigest(),
+            "required": True,
+            "visibility": "private",
+        })
     manifest_core = {
-        "schema": MANIFEST_SCHEMA, "created_at": _now(), "attempt_id": receipt_value["attempt_id"],
-        "receipt_id": receipt_value["receipt_id"], "session_context_hash": context_hash,
-        "experiment": receipt_value["run_id"] is not None, "verifier_version": verifier_version,
-        "lease_id": receipt_value["run_id"], "generation": context.generation,
+        "schema": MANIFEST_SCHEMA,
+        "created_at": _now(),
+        "attempt_id": receipt_value["attempt_id"],
+        "receipt_id": receipt_value["receipt_id"],
+        "session_context_hash": context_hash,
+        "experiment": receipt_value["run_id"] is not None,
+        "verifier_version": verifier_version,
+        "lease_id": receipt_value["run_id"],
+        "generation": context.generation,
         "members": member_entries,
     }
     bundle_id = _digest(manifest_core)
     manifest = dict(manifest_core, bundle_id=bundle_id)
     validate_manifest(manifest)
+
     attempt_hex = _hex(receipt_value["attempt_id"])
     bundle_hex = _hex(bundle_id)
     parent = root / "ctxvm-shadow" / "bundles"
@@ -695,53 +902,84 @@ def freeze_bundle(*, store_root: Any, attempt_id: Any, receipt: Any,
         raise BundleError("io_error")
     staging = parent / f".staging-{attempt_hex}-{bundle_hex}-{nonce}"
     lock_path = parent / ".publish.lock"
-    try:
-        parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        os.chmod(parent, 0o700)
-        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
-        fcntl.flock(fd, fcntl.LOCK_EX)
+
+    with _LOCK:
         try:
-            if final.exists():
-                existing = validate_manifest(_read_json(final / "manifest.json"))
-                if existing != manifest or any(
-                        (final / name).read_bytes() != raw for name, raw in prepared.items()):
-                    raise BundleError("bundle_conflict")
-                return {"bundle_id": bundle_id, "path": str(final), "duplicate": True}
-            staging.mkdir(mode=0o700, parents=False)
-            for name, raw in prepared.items():
-                path = staging / name
-                path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                sfd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                try:
-                    os.fchmod(sfd, 0o600)
-                    os.write(sfd, raw)
-                    os.fsync(sfd)
-                finally:
-                    os.close(sfd)
-            (staging / "manifest.json").write_bytes(_stored(manifest))
-            os.chmod(staging / "manifest.json", 0o600)
-            final.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            os.rename(str(staging), str(final))  # protected by .publish.lock + existence preflight
+            parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            os.chmod(parent, 0o700)
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
             try:
-                dfd = os.open(str(parent), os.O_RDONLY)
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                if final.exists():
+                    existing_manifest = validate_manifest(_read_json(final / "manifest.json", reason="manifest_schema"))
+                    if existing_manifest.get("bundle_id") != bundle_id:
+                        raise BundleError("bundle_conflict")
+                    # Compare member digests and bytes for identical duplicate.
+                    for item in existing_manifest.get("members", []):
+                        p = final / item["path"]
+                        if not p.is_file():
+                            raise BundleError("bundle_conflict")
+                        if _sha256_file(p) != item["sha256"]:
+                            raise BundleError("bundle_conflict")
+                    return {"bundle_id": bundle_id, "path": str(final), "duplicate": True}
+
+                staging.mkdir(mode=0o700, parents=False)
+                for name, raw in prepared.items():
+                    target = staging / name
+                    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    sfd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    try:
+                        os.fchmod(sfd, 0o600)
+                        os.write(sfd, raw)
+                        os.fsync(sfd)
+                    finally:
+                        os.close(sfd)
+                mpath = staging / "manifest.json"
+                mfd = os.open(str(mpath), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 try:
-                    os.fsync(dfd)
+                    os.fchmod(mfd, 0o600)
+                    os.write(mfd, _stored(manifest))
+                    os.fsync(mfd)
                 finally:
-                    os.close(dfd)
-            except OSError:
-                pass
-        finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-            os.close(fd)
-    except BundleError:
-        if staging.exists():
-            shutil.rmtree(staging, ignore_errors=True)
-        raise
-    except OSError as exc:
-        if staging.exists():
-            shutil.rmtree(staging, ignore_errors=True)
-        raise BundleError("io_error") from exc
+                    os.close(mfd)
+                _fsync_dir(staging)
+                # Also fsync record subdir if present
+                rec_dir = staging / "records"
+                if rec_dir.is_dir():
+                    _fsync_dir(rec_dir)
+                final.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                if final.exists():
+                    raise BundleError("bundle_conflict")
+                os.rename(str(staging), str(final))
+                _fsync_dir(final.parent)
+                _fsync_dir(parent)
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                os.close(fd)
+        except BundleError:
+            if staging.exists():
+                shutil.rmtree(staging, ignore_errors=True)
+            raise
+        except OSError as exc:
+            if staging.exists():
+                shutil.rmtree(staging, ignore_errors=True)
+            raise BundleError("io_error") from exc
     return {"bundle_id": bundle_id, "path": str(final), "duplicate": False}
+
+
+def _replace_check(checks: list, check: Dict[str, Any]) -> None:
+    for i, existing in enumerate(checks):
+        if existing.get("id") == check.get("id"):
+            checks[i] = check
+            return
+    checks.append(check)
+
+
+def _bundle_dirs_for_attempt(root: Path, attempt_hex: str) -> list:
+    parent = root / "ctxvm-shadow" / "bundles" / attempt_hex
+    if not parent.is_dir():
+        return []
+    return sorted([p for p in parent.iterdir() if p.is_dir() and not p.name.startswith(".staging-")])
 
 
 def verify_bundle(path: Any, store_root: Any, *,
@@ -754,99 +992,210 @@ def verify_bundle(path: Any, store_root: Any, *,
     bundle = Path(path)
     checks = list(result["checks"])
     errors = list(result["errors"])
-    incomplete = result["status"] == "incomplete"
+    warnings = list(result["warnings"])
+    incomplete = False
     bundle_id = result["bundle_id"]
     if bundle_id is None:
-        return result
+        # keep status as-is (fail)
+        return _verification_result(None, checks, errors, warnings, incomplete=False)
+
+    # If internal was invalid, status is fail.
+    internal_ok = result["status"] == "pass"
     try:
-        manifest = validate_manifest(_read_json(bundle / "manifest.json"))
-        receipt = validate_receipt(json.loads((bundle / "receipt.json").read_text(encoding="utf-8")))
-        attempt_hex, bundle_hex = _hex(receipt["attempt_id"]), _hex(bundle_id)
-        intent_path = root / "ctxvm-shadow" / "attempts" / f"{attempt_hex}.json"
-        link_path = root / "ctxvm-shadow" / "attempt-bundles" / f"{attempt_hex}.json"
-        store_receipt = root / "ctxvm-shadow" / "receipts" / f"{attempt_hex}.json"
-        if not intent_path.is_file():
+        manifest = validate_manifest(_read_json(bundle / "manifest.json", reason="manifest_schema"))
+        receipt = validate_receipt(_read_json(bundle / "receipt.json", reason="receipt_schema"))
+    except BundleError as exc:
+        errors.append(_error(exc.reason, None, "manifest_schema"))
+        return _verification_result(bundle_id, checks, errors, warnings, incomplete=False)
+
+    attempt_hex = _hex(receipt["attempt_id"])
+    bundle_hex = _hex(bundle_id)
+    intent_path = root / "ctxvm-shadow" / "attempts" / f"{attempt_hex}.json"
+    link_path = root / "ctxvm-shadow" / "attempt-bundles" / f"{attempt_hex}.json"
+    store_receipt = root / "ctxvm-shadow" / "receipts" / f"{attempt_hex}.json"
+
+    # attempt_intent: missing/mismatched is terminal fail
+    if not intent_path.is_file():
+        _replace_check(checks, _check("attempt_intent", False, "intent_missing"))
+        errors.append(_error("intent_missing", f"attempts/{attempt_hex}.json", "attempt_intent"))
+    else:
+        try:
+            intent = _read_json(intent_path, reason="intent_schema")
+            intent_ok = intent.get("attempt_id") == receipt["attempt_id"]
+            if not intent_ok:
+                errors.append(_error("intent_mismatch", f"attempts/{attempt_hex}.json", "attempt_intent"))
+            _replace_check(checks, _check("attempt_intent", intent_ok, "intent_mismatch"))
+        except BundleError as exc:
+            _replace_check(checks, _check("attempt_intent", False, exc.reason))
+            errors.append(_error(exc.reason, f"attempts/{attempt_hex}.json", "attempt_intent"))
+
+    # bundle_link
+    bundle_dirs = _bundle_dirs_for_attempt(root, attempt_hex)
+    multiple_bundles = len(bundle_dirs) > 1
+    if not link_path.is_file():
+        if internal_ok and not multiple_bundles and len(bundle_dirs) == 1:
             incomplete = True
-            checks.append(_check("attempt_intent", False, "intent_missing", skipped=True))
+            _replace_check(checks, _check("bundle_link", False, "bundle_link_missing", skipped=True))
         else:
-            intent = _read_json(intent_path)
-            if intent.get("attempt_id") != receipt["attempt_id"]:
-                errors.append(_error("intent_mismatch", "attempts", "attempt_intent"))
-            checks.append(_check("attempt_intent", intent.get("attempt_id") == receipt["attempt_id"],
-                                 "intent_mismatch"))
-        if not link_path.is_file():
-            incomplete = True
-            checks.append(_check("bundle_link", False, "bundle_link_missing", skipped=True))
-        else:
-            link = _read_json(link_path)
+            # missing link with multiple bundles or internal invalid is terminal
+            code = "bundle_conflict" if multiple_bundles else "bundle_link_missing"
+            _replace_check(checks, _check("bundle_link", False, code))
+            errors.append(_error(code, f"attempt-bundles/{attempt_hex}.json", "bundle_link"))
+    else:
+        try:
+            link = _read_json(link_path, reason="bundle_link_schema")
             expected_link = _digest({"attempt_id": receipt["attempt_id"],
                                      "bundle_id": bundle_id, "receipt_id": receipt["receipt_id"]})
-            ok = (link.get("link_id") == expected_link and link.get("receipt_id") == receipt["receipt_id"]
-                  and link.get("bundle_id") == bundle_id)
-            checks.append(_check("bundle_link", ok, "bundle_link_mismatch"))
-            if not ok:
-                errors.append(_error("bundle_link_mismatch", "attempt-bundles", "bundle_link"))
-        if not store_receipt.is_file():
-            incomplete = True
-            checks.append(_check("receipt_store", False, "receipt_missing", skipped=True))
-        else:
-            ok = store_receipt.read_bytes() == (bundle / "receipt.json").read_bytes()
-            checks.append(_check("receipt_store", ok, "receipt_mismatch"))
-            if not ok:
-                errors.append(_error("receipt_mismatch", "receipts", "receipt_store"))
-        verify_bundle_record_set(bundle, root)
-        checks.append(_check("canonical_records", True, "canonical_record_mismatch"))
-    except BundleError as exc:
-        if exc.reason in {"intent_missing", "bundle_link_missing", "receipt_missing"}:
-            incomplete = True
-        else:
-            errors.append(_error(exc.reason, None, "receipt_store"))
-    return _verification_result(bundle_id, checks, errors, result["warnings"], incomplete=incomplete)
+            link_ok = (link.get("attempt_id") == receipt["attempt_id"]
+                       and link.get("bundle_id") == bundle_id
+                       and link.get("receipt_id") == receipt["receipt_id"]
+                       and link.get("link_id") == expected_link)
+            if multiple_bundles:
+                link_ok = False
+                errors.append(_error("bundle_conflict", f"attempt-bundles/{attempt_hex}.json", "bundle_link"))
+            elif not link_ok:
+                errors.append(_error("bundle_link_mismatch", f"attempt-bundles/{attempt_hex}.json", "bundle_link"))
+            _replace_check(checks, _check("bundle_link", link_ok,
+                                          "bundle_conflict" if multiple_bundles else "bundle_link_mismatch"))
+        except BundleError as exc:
+            _replace_check(checks, _check("bundle_link", False, exc.reason))
+            errors.append(_error(exc.reason, f"attempt-bundles/{attempt_hex}.json", "bundle_link"))
 
+    # receipt_store
+    if not store_receipt.is_file():
+        if internal_ok:
+            incomplete = True
+            _replace_check(checks, _check("receipt_store", False, "receipt_missing", skipped=True))
+        else:
+            _replace_check(checks, _check("receipt_store", False, "receipt_missing"))
+            errors.append(_error("receipt_missing", f"receipts/{attempt_hex}.json", "receipt_store"))
+    else:
+        try:
+            stored_bytes = store_receipt.read_bytes()
+            bundle_bytes = (bundle / "receipt.json").read_bytes()
+            ok = stored_bytes == bundle_bytes
+            _replace_check(checks, _check("receipt_store", ok, "receipt_mismatch"))
+            if not ok:
+                errors.append(_error("receipt_mismatch", f"receipts/{attempt_hex}.json", "receipt_store"))
+        except OSError:
+            _replace_check(checks, _check("receipt_store", False, "io_error"))
+            errors.append(_error("io_error", f"receipts/{attempt_hex}.json", "receipt_store"))
+
+    # canonical_records: reconcile bundled records to canonical store for attempt
+    try:
+        verify_bundle_record_set(bundle, root)
+        # only mark pass if internal canonical_records didn't already fail
+        existing = next((c for c in checks if c.get("id") == "canonical_records"), None)
+        if existing is None or existing.get("status") == "pass":
+            _replace_check(checks, _check("canonical_records", True, "canonical_record_mismatch"))
+    except BundleError as exc:
+        code = exc.reason if exc.reason in _ERROR_CODES else "canonical_record_mismatch"
+        _replace_check(checks, _check("canonical_records", False, code))
+        errors.append(_error(code, "records", "canonical_records"))
+
+    # full verification cannot be pass if internal was not pass
+    if not internal_ok:
+        incomplete = False
+    # Determine final status by precedence
+    return _verification_result(bundle_id, checks, errors, warnings, incomplete=incomplete)
 
 def verify_receipt(path: Any, store_root: Any) -> Dict[str, Any]:
     """Pure receipt verifier; bundle_id is null for non-written outcomes."""
     root = Path(store_root)
     if not root.is_absolute() or not root.is_dir():
         raise BundleError("usage")
-    errors: list = []
-    checks: list = []
+    errors = []
+    warnings = []
     try:
-        receipt = validate_receipt(_read_json(Path(path)))
-        checks.append(_check("receipt", True))
-        intent = root / "ctxvm-shadow" / "attempts" / f"{_hex(receipt['attempt_id'])}.json"
-        if not intent.is_file():
-            raise BundleError("intent_missing")
-        if _read_json(intent).get("attempt_id") != receipt["attempt_id"]:
-            raise BundleError("intent_mismatch")
-        checks.append(_check("attempt_intent", True))
-        bundle_id = None
-        if receipt["outcome"] == "written":
-            link_path = root / "ctxvm-shadow" / "attempt-bundles" / f"{_hex(receipt['attempt_id'])}.json"
-            if not link_path.is_file():
-                checks.append(_check("bundle_link", False, "bundle_link_missing", skipped=True))
-                return {
-                    "schema": RECEIPT_VERIFICATION_SCHEMA, "receipt_id": receipt["receipt_id"],
-                    "attempt_id": receipt["attempt_id"], "bundle_id": None,
-                    "outcome": receipt["outcome"], "status": "incomplete", "errors": errors,
-                    "warnings": [], "checked_at": _now(),
-                }
-            link = _read_json(link_path)
-            bundle_id = link.get("bundle_id")
-            checks.append(_check("bundle_link", True))
+        receipt = validate_receipt(_read_json(Path(path), reason="receipt_schema"))
     except BundleError as exc:
-        checks.append(_check("receipt", False, exc.reason))
-        errors.append(_error(exc.reason, None, "receipt"))
+        errors.append(_error(exc.reason, str(Path(path).name), "receipt"))
         return {
-            "schema": RECEIPT_VERIFICATION_SCHEMA, "receipt_id": None, "attempt_id": None,
-            "bundle_id": None, "outcome": None, "status": "invalid", "errors": _sort_entries(errors),
-            "warnings": [], "checked_at": _now(),
+            "schema": RECEIPT_VERIFICATION_SCHEMA,
+            "receipt_id": None,
+            "attempt_id": None,
+            "bundle_id": None,
+            "outcome": None,
+            "status": "invalid",
+            "errors": _sort_entries(errors),
+            "warnings": [],
+            "checked_at": _now(),
         }
-    status = "valid" if all(item["status"] == "pass" for item in checks) else "invalid"
+
+    receipt_id = receipt["receipt_id"]
+    attempt_id = receipt["attempt_id"]
+    outcome = receipt["outcome"]
+    attempt_hex = _hex(attempt_id)
+    bundle_id = None
+
+    intent_path = root / "ctxvm-shadow" / "attempts" / f"{attempt_hex}.json"
+    if not intent_path.is_file():
+        errors.append(_error("intent_missing", f"attempts/{attempt_hex}.json", "attempt_intent"))
+    else:
+        try:
+            intent = _read_json(intent_path, reason="intent_schema")
+            if intent.get("attempt_id") != attempt_id:
+                errors.append(_error("intent_mismatch", f"attempts/{attempt_hex}.json", "attempt_intent"))
+        except BundleError as exc:
+            errors.append(_error(exc.reason, f"attempts/{attempt_hex}.json", "attempt_intent"))
+
+    if outcome == "written":
+        link_path = root / "ctxvm-shadow" / "attempt-bundles" / f"{attempt_hex}.json"
+        store_receipt_path = root / "ctxvm-shadow" / "receipts" / f"{attempt_hex}.json"
+        if not link_path.is_file():
+            errors.append(_error("bundle_link_missing", f"attempt-bundles/{attempt_hex}.json", "bundle_link"))
+        else:
+            try:
+                link = _read_json(link_path, reason="bundle_link_schema")
+                bid = link.get("bundle_id")
+                if isinstance(bid, str) and _DIGEST64.fullmatch(bid):
+                    bundle_id = bid
+                expected_link = _digest({"attempt_id": attempt_id, "bundle_id": bundle_id, "receipt_id": receipt_id}) if bundle_id else None
+                if (link.get("attempt_id") != attempt_id or link.get("receipt_id") != receipt_id
+                        or bundle_id is None or link.get("link_id") != expected_link):
+                    errors.append(_error("bundle_link_mismatch", f"attempt-bundles/{attempt_hex}.json", "bundle_link"))
+            except BundleError as exc:
+                errors.append(_error(exc.reason, f"attempt-bundles/{attempt_hex}.json", "bundle_link"))
+
+        if not store_receipt_path.is_file():
+            errors.append(_error("receipt_missing", f"receipts/{attempt_hex}.json", "receipt_store"))
+        else:
+            try:
+                if store_receipt_path.read_bytes() != Path(path).read_bytes():
+                    errors.append(_error("receipt_mismatch", f"receipts/{attempt_hex}.json", "receipt_store"))
+            except OSError:
+                errors.append(_error("io_error", f"receipts/{attempt_hex}.json", "receipt_store"))
+
+        if bundle_id is not None:
+            bundle_path = root / "ctxvm-shadow" / "bundles" / attempt_hex / _hex(bundle_id)
+            if not bundle_path.is_dir():
+                errors.append(_error("bundle_conflict", f"bundles/{attempt_hex}/{_hex(bundle_id)}", "bundle_link"))
+            else:
+                try:
+                    manifest = validate_manifest(_read_json(bundle_path / "manifest.json", reason="manifest_schema"))
+                    if (manifest.get("bundle_id") != bundle_id or manifest.get("receipt_id") != receipt_id
+                            or manifest.get("attempt_id") != attempt_id):
+                        errors.append(_error("bundle_link_mismatch", f"bundles/{attempt_hex}/{_hex(bundle_id)}/manifest.json", "bundle_link"))
+                    b_receipt = _read_json(bundle_path / "receipt.json", reason="receipt_schema")
+                    if _stored(b_receipt) != _stored(receipt):
+                        errors.append(_error("receipt_mismatch", f"bundles/{attempt_hex}/{_hex(bundle_id)}/receipt.json", "receipt"))
+                except BundleError as exc:
+                    errors.append(_error(exc.reason, f"bundles/{attempt_hex}/{_hex(bundle_id)}", "receipt"))
+    else:
+        link_path = root / "ctxvm-shadow" / "attempt-bundles" / f"{attempt_hex}.json"
+        if link_path.exists():
+            errors.append(_error("bundle_link_mismatch", f"attempt-bundles/{attempt_hex}.json", "bundle_link"))
+
     return {
-        "schema": RECEIPT_VERIFICATION_SCHEMA, "receipt_id": receipt["receipt_id"],
-        "attempt_id": receipt["attempt_id"], "bundle_id": bundle_id, "outcome": receipt["outcome"],
-        "status": status, "errors": _sort_entries(errors), "warnings": [], "checked_at": _now(),
+        "schema": RECEIPT_VERIFICATION_SCHEMA,
+        "receipt_id": receipt_id,
+        "attempt_id": attempt_id,
+        "bundle_id": bundle_id,
+        "outcome": outcome,
+        "status": "valid" if not errors else "invalid",
+        "errors": _sort_entries(errors),
+        "warnings": _sort_entries(warnings),
+        "checked_at": _now(),
     }
 
 
@@ -857,21 +1206,68 @@ def read_receipt(store_root: Any, attempt_id: Any) -> Dict[str, Any]:
     return verify_receipt(path, root)
 
 
+def _admission_temp_name(attempt_hex: str, bundle_hex: str, nonce: str) -> str:
+    return f".admission-{attempt_hex}-{bundle_hex}-{nonce}.tmp"
+
+
 def record_admission(result: Mapping[str, Any], store_root: Any) -> Dict[str, Any]:
     """Persist only a terminal pass/fail full-verification result, create-if-absent."""
     root = Path(store_root)
     if not root.is_absolute() or not root.is_dir():
         raise BundleError("usage")
-    if result.get("schema") != VERIFICATION_SCHEMA or result.get("status") not in ("pass", "fail"):
+    if not isinstance(result, Mapping) or result.get("schema") != VERIFICATION_SCHEMA or result.get("status") not in ("pass", "fail"):
         raise BundleError("receipt_outcome")
     bundle_id = result.get("bundle_id")
     if not isinstance(bundle_id, str) or not _DIGEST64.fullmatch(bundle_id):
         raise BundleError("bundle_conflict")
+
+    bundle_manifest = None
+    bundle_path = None
+    bundles_root = root / "ctxvm-shadow" / "bundles"
+    if bundles_root.is_dir():
+        for mp in bundles_root.rglob("manifest.json"):
+            try:
+                m = _read_json(mp, reason="manifest_schema")
+            except BundleError:
+                continue
+            if m.get("bundle_id") == bundle_id:
+                bundle_manifest = m
+                bundle_path = mp.parent
+                break
+    if bundle_manifest is None or bundle_path is None:
+        raise BundleError("bundle_conflict")
+    attempt_id = bundle_manifest["attempt_id"]
+    attempt_hex = _hex(attempt_id)
+    intent_path = root / "ctxvm-shadow" / "attempts" / f"{attempt_hex}.json"
+    link_path = root / "ctxvm-shadow" / "attempt-bundles" / f"{attempt_hex}.json"
+    receipt_path = root / "ctxvm-shadow" / "receipts" / f"{attempt_hex}.json"
+    if not intent_path.is_file():
+        raise BundleError("intent_missing")
+    if not link_path.is_file():
+        raise BundleError("bundle_link_missing")
+    if not receipt_path.is_file():
+        raise BundleError("receipt_missing")
+    link = _read_json(link_path, reason="bundle_link_schema")
+    expected_link = _digest({"attempt_id": attempt_id, "bundle_id": bundle_id, "receipt_id": bundle_manifest["receipt_id"]})
+    if (link.get("link_id") != expected_link or link.get("bundle_id") != bundle_id
+            or link.get("receipt_id") != bundle_manifest["receipt_id"] or link.get("attempt_id") != attempt_id):
+        raise BundleError("bundle_link_mismatch")
+    try:
+        if receipt_path.read_bytes() != (bundle_path / "receipt.json").read_bytes():
+            raise BundleError("receipt_mismatch")
+    except OSError as exc:
+        raise BundleError("io_error") from exc
+
     core = {
-        "schema": ADMISSION_SCHEMA, "bundle_id": bundle_id, "verifier_version": VERIFIER_VERSION,
-        "contract_version": CONTRACT_VERSION, "status": result["status"],
-        "admissible": result["status"] == "pass", "checks": result["checks"],
-        "errors": result["errors"], "warnings": result["warnings"],
+        "schema": ADMISSION_SCHEMA,
+        "bundle_id": bundle_id,
+        "verifier_version": VERIFIER_VERSION,
+        "contract_version": CONTRACT_VERSION,
+        "status": result["status"],
+        "admissible": result["status"] == "pass",
+        "checks": sorted([dict(c) for c in result.get("checks", []) if isinstance(c, dict)], key=lambda c: str(c.get("id", ""))),
+        "errors": _sort_entries(result.get("errors", [])),
+        "warnings": _sort_entries(result.get("warnings", [])),
         "recovery_required": bool(result.get("recovery_required")),
     }
     admission_id = _digest(core)
@@ -880,7 +1276,7 @@ def record_admission(result: Mapping[str, Any], store_root: Any) -> Dict[str, An
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     final = directory / f"{_hex(bundle_id)}.json"
     nonce = secrets.token_hex(8)
-    temp = directory / f".admission-{_hex(bundle_id)}-{nonce}.tmp"
+    temp = directory / _admission_temp_name(attempt_hex, _hex(bundle_id), nonce)
     tfd = os.open(str(temp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         os.fchmod(tfd, 0o600)
@@ -890,24 +1286,22 @@ def record_admission(result: Mapping[str, Any], store_root: Any) -> Dict[str, An
         os.close(tfd)
     try:
         os.link(str(temp), str(final))
+        _fsync_dir(directory)
+        temp.unlink(missing_ok=True)
+        return dict(admission)
     except FileExistsError:
         temp.unlink(missing_ok=True)
-        existing = _read_json(final)
-        existing_core = {key: item for key, item in existing.items()
-                         if key not in ("admission_id", "verified_at")}
-        if existing_core == core and existing.get("admission_id") == admission_id:
+        existing = _read_json(final, reason="io_error")
+        existing_core = {k: v for k, v in existing.items() if k not in ("admission_id", "verified_at")}
+        if existing.get("admission_id") == admission_id and existing_core == core:
             return dict(existing)
         raise BundleError("receipt_conflict")
-    temp.unlink(missing_ok=True)
-    try:
-        dfd = os.open(str(directory), os.O_RDONLY)
-        try:
-            os.fsync(dfd)
-        finally:
-            os.close(dfd)
-    except OSError:
-        pass
-    return dict(admission)
+
+
+def _iter_json(dirpath: Path) -> list:
+    if not dirpath.is_dir():
+        return []
+    return sorted([p for p in dirpath.glob("*.json") if p.is_file()])
 
 
 def reconcile_run(store_root: Any, run_id: Optional[str] = None) -> Dict[str, Any]:
@@ -918,60 +1312,199 @@ def reconcile_run(store_root: Any, run_id: Optional[str] = None) -> Dict[str, An
     if run_id is not None and (not isinstance(run_id, str) or not _DIGEST32.fullmatch(run_id)):
         raise BundleError("usage")
     base = root / "ctxvm-shadow"
-    intent_ids, receipt_ids, link_ids, record_ids, bundle_ids, admission_ids = ([] for _ in range(6))
-    errors: list = []
+    errors = []
+    warnings = []
+
+    # Durable intents
+    intent_ids = []
+    intent_by_id: Dict[str, Dict[str, Any]] = {}
+    for path in _iter_json(base / "attempts"):
+        try:
+            intent = _read_json(path, reason="intent_schema")
+            aid = intent.get("attempt_id")
+            if not isinstance(aid, str) or not _DIGEST64.fullmatch(aid):
+                raise BundleError("intent_schema")
+            if run_id is not None and intent.get("run_id") != run_id:
+                continue
+            intent_ids.append(aid)
+            intent_by_id[aid] = intent
+        except BundleError as exc:
+            errors.append(_error(exc.reason, str(path.relative_to(base)), "attempt_intent"))
+
+    # Receipts
+    receipt_ids = []
+    receipt_by_id: Dict[str, Dict[str, Any]] = {}
     counts = {key: 0 for key in (
         "attempts_started", "attempts_not_invoked", "attempts_unbound", "attempts_rejected",
         "attempts_written", "attempts_admitted", "plan_attempts", "records_written", "selections",
         "dropped_records", "dropped_pages", "page_opportunities", "later_tool_recall_opportunities",
         "later_identifier_scan_opportunities", "never_observed_opportunities",
         "ambiguous_opportunities")}
-    intents = base / "attempts"
-    if intents.is_dir():
-        for path in sorted(intents.glob("*.json")):
-            intent_ids.append("sha256:" + path.stem)
-            if not (base / "receipts" / path.name).is_file():
-                errors.append(_error("intent_missing", str(path.relative_to(base)), "attempt_intent"))
-    receipts = base / "receipts"
-    if receipts.is_dir():
-        for path in sorted(receipts.glob("*.json")):
-            receipt_ids.append("sha256:" + path.stem)
+    for path in _iter_json(base / "receipts"):
+        try:
+            receipt = validate_receipt(_read_json(path, reason="receipt_schema"))
+            if run_id is not None and receipt.get("run_id") != run_id:
+                # keep if intent in scope? intent scoping already applied
+                if receipt.get("attempt_id") not in intent_by_id:
+                    continue
+            aid = receipt["attempt_id"]
+            receipt_ids.append(aid)
+            receipt_by_id[aid] = receipt
+            counts["attempts_" + receipt["outcome"]] += 1
+            for key in _COUNT_KEYS:
+                if key in counts:
+                    counts[key] += int(receipt["counts"].get(key, 0))
+            if aid not in intent_by_id and not (base / "attempts" / f"{_hex(aid)}.json").is_file():
+                errors.append(_error("intent_missing", str(path.relative_to(base)), "receipt"))
+        except BundleError as exc:
+            errors.append(_error(exc.reason, str(path.relative_to(base)), "receipt"))
+
+    counts["attempts_started"] = len(set(intent_ids))
+
+    # Links
+    link_ids = []
+    link_by_attempt: Dict[str, Dict[str, Any]] = {}
+    for path in _iter_json(base / "attempt-bundles"):
+        try:
+            link = _read_json(path, reason="bundle_link_schema")
+            aid = link.get("attempt_id")
+            if not isinstance(aid, str):
+                raise BundleError("bundle_link_schema")
+            if run_id is not None and aid not in intent_by_id and aid not in receipt_by_id:
+                # check intent file run_id
+                ip = base / "attempts" / f"{_hex(aid)}.json"
+                if ip.is_file():
+                    try:
+                        intent = _read_json(ip, reason="intent_schema")
+                        if intent.get("run_id") != run_id:
+                            continue
+                    except BundleError:
+                        continue
+                else:
+                    continue
+            link_ids.append(aid)
+            if aid in link_by_attempt:
+                errors.append(_error("bundle_conflict", str(path.relative_to(base)), "bundle_link"))
+            link_by_attempt[aid] = link
+        except BundleError as exc:
+            errors.append(_error(exc.reason, str(path.relative_to(base)), "bundle_link"))
+
+    # Bundles
+    bundle_ids = []
+    bundles_by_attempt: Dict[str, list] = {}
+    bundles_root = base / "bundles"
+    if bundles_root.is_dir():
+        for attempt_dir in sorted([p for p in bundles_root.iterdir() if p.is_dir()]):
+            for bundle_dir in sorted([p for p in attempt_dir.iterdir() if p.is_dir()]):
+                mp = bundle_dir / "manifest.json"
+                if not mp.is_file():
+                    continue
+                try:
+                    m = validate_manifest(_read_json(mp, reason="manifest_schema"))
+                except BundleError as exc:
+                    errors.append(_error(exc.reason, str(mp.relative_to(base)), "manifest_schema"))
+                    continue
+                aid = m["attempt_id"]
+                if run_id is not None and aid not in intent_by_id and aid not in receipt_by_id:
+                    ip = base / "attempts" / f"{_hex(aid)}.json"
+                    if ip.is_file():
+                        try:
+                            intent = _read_json(ip, reason="intent_schema")
+                            if intent.get("run_id") != run_id:
+                                continue
+                        except BundleError:
+                            continue
+                    else:
+                        continue
+                bid = m["bundle_id"]
+                bundle_ids.append(bid)
+                bundles_by_attempt.setdefault(aid, []).append(bid)
+    for aid, bids in bundles_by_attempt.items():
+        if len(set(bids)) > 1:
+            errors.append(_error("bundle_conflict", f"bundles/{_hex(aid)}", "bundle_link"))
+
+    # Admissions
+    admission_ids = []
+    admission_by_bundle: Dict[str, Dict[str, Any]] = {}
+    for path in _iter_json(base / "admissions"):
+        try:
+            admission = _read_json(path, reason="io_error")
+            bid = admission.get("bundle_id")
+            if not isinstance(bid, str):
+                raise BundleError("receipt_conflict")
+            if run_id is not None:
+                # include only admissions for in-scope bundles
+                in_scope = bid in set(bundle_ids)
+                if not in_scope:
+                    continue
+            admission_ids.append(bid)
+            admission_by_bundle[bid] = admission
+        except BundleError as exc:
+            errors.append(_error(exc.reason, str(path.relative_to(base)), "receipt_conflict"))
+
+    # attempts_admitted: distinct attempt_id with exactly one linked bundle and a durable passing admission
+    admitted_attempts = set()
+    for aid, link in link_by_attempt.items():
+        if run_id is not None and aid not in intent_by_id and aid not in receipt_by_id:
+            continue
+        bid = link.get("bundle_id")
+        if not isinstance(bid, str):
+            continue
+        if len(set(bundles_by_attempt.get(aid, []))) != 1:
+            continue
+        admission = admission_by_bundle.get(bid)
+        if not admission:
+            continue
+        if admission.get("status") == "pass" and admission.get("admissible") is True:
+            # verify link matches attempt
+            if link.get("attempt_id") == aid:
+                admitted_attempts.add(aid)
+    counts["attempts_admitted"] = len(admitted_attempts)
+
+    # Canonical records
+    record_ids = []
+    sessions_root = base / "sessions"
+    if sessions_root.is_dir():
+        for p in sorted(sessions_root.rglob("*.json")):
+            if p.parent.name != "records" or not _HEX64.fullmatch(p.stem):
+                continue
             try:
-                receipt = validate_receipt(_read_json(path))
-                counts["attempts_" + receipt["outcome"]] += 1
-                for key in _COUNT_KEYS:
-                    if key in counts:
-                        counts[key] += receipt["counts"][key]
-            except BundleError as exc:
-                errors.append(_error(exc.reason, str(path.relative_to(base)), "receipt"))
-    for folder, target in (("attempt-bundles", link_ids), ("admissions", admission_ids)):
-        directory = base / folder
-        if directory.is_dir():
-            target.extend("sha256:" + path.stem for path in sorted(directory.glob("*.json")))
-    sessions = base / "sessions"
-    if sessions.is_dir():
-        record_ids.extend("sha256:" + path.stem for path in sorted(sessions.rglob("*.json"))
-                          if path.parent.name == "records")
-    bundles = base / "bundles"
-    if bundles.is_dir():
-        bundle_ids.extend(sorted({"sha256:" + path.name
-                                  for path in bundles.glob("*/")
-                                  if (path / "manifest.json").is_file()}))
-    counts["attempts_admitted"] = len(set(
-        _hex(item) for item in admission_ids if _hex(item) in {_hex(link) for link in link_ids}))
+                env = _read_json(p, reason="canonical_record_schema")
+                _cs.canonical_record_bytes(env)
+            except Exception:
+                if run_id is None:
+                    errors.append(_error("canonical_record_schema", str(p.relative_to(base)), "canonical_records"))
+                continue
+            aid = env.get("attempt_id")
+            if run_id is not None and aid not in intent_by_id and aid not in receipt_by_id:
+                continue
+            record_ids.append(env.get("record_id"))
+
+    run_ids = set()
+    if run_id is not None:
+        run_ids.add(run_id)
+    else:
+        run_ids.add(None)
     core = {
-        "schema": RECONCILIATION_SCHEMA, "run_id": run_id, "counts": counts,
-        "intent_ids": sorted(set(intent_ids)), "receipt_ids": sorted(set(receipt_ids)),
-        "bundle_link_ids": sorted(set(link_ids)), "record_ids": sorted(set(record_ids)),
-        "bundle_ids": sorted(set(bundle_ids)), "admission_ids": sorted(set(admission_ids)),
-        "errors": _sort_entries(errors), "warnings": [],
+        "schema": RECONCILIATION_SCHEMA,
+        "run_id": run_id,
+        "counts": counts,
+        "intent_ids": sorted(set(intent_ids)),
+        "receipt_ids": sorted(set(receipt_ids)),
+        "bundle_link_ids": sorted(set(link_ids)),
+        "record_ids": sorted(set([r for r in record_ids if isinstance(r, str)])),
+        "bundle_ids": sorted(set(bundle_ids)),
+        "admission_ids": sorted(set(admission_ids)),
+        "errors": _sort_entries(errors),
+        "warnings": _sort_entries(warnings),
     }
     reconciliation_id = _digest(core)
-    return dict(core, reconciliation_id=reconciliation_id, checked_at=_now())
+    return dict(core, reconciliation_id=reconciliation_id, checked_at=_now(),
+                reconciled_run_ids=sorted(run_ids, key=lambda x: (0, "") if x is None else (1, x)))
 
 
 def _publish_marker(directory: Path, name: str, marker: Mapping[str, Any]) -> None:
-    """Create-if-absent JSON marker publication with fsync, hard-link, unlink, dir fsync."""
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     final = directory / name
     nonce = secrets.token_hex(8)
     temp = directory / f".{Path(name).stem}-{nonce}.tmp"
@@ -986,143 +1519,414 @@ def _publish_marker(directory: Path, name: str, marker: Mapping[str, Any]) -> No
         os.link(str(temp), str(final))
     except FileExistsError:
         temp.unlink(missing_ok=True)
-        if _read_json(final) != dict(marker):
+        try:
+            existing = _read_json(final, reason="quarantine_conflict")
+        except BundleError as exc:
+            raise BundleError("quarantine_conflict") from exc
+        if existing != dict(marker):
             raise BundleError("quarantine_conflict")
         return
     temp.unlink(missing_ok=True)
-    try:
-        dfd = os.open(str(directory), os.O_RDONLY)
-        try:
-            os.fsync(dfd)
-        finally:
-            os.close(dfd)
-    except OSError:
-        pass
+    _fsync_dir(directory)
+
+
+def _quarantine_error(reason: str, path: Optional[str] = None) -> Dict[str, Any]:
+    return {"code": reason if reason in _ERROR_CODES else "quarantine_io", "path": path,
+            "message": _finite_message("quarantine", reason if reason in _ERROR_CODES else "quarantine_io")}
 
 
 def quarantine_temp(store_root: Any, temp_path: Any, reason: str,
                     *, host_quiescent: bool = False) -> Dict[str, Any]:
     """Explicitly quarantine one temp artifact without deleting evidence."""
     root = Path(store_root).resolve()
-    source = Path(temp_path).resolve()
-    if not root.is_dir() or not source.is_file() or root not in source.parents:
+    try:
+        source = Path(temp_path).resolve()
+    except Exception as exc:
+        raise BundleError("quarantine_path") from exc
+    if reason not in _QUARANTINE_REASONS:
         raise BundleError("quarantine_path")
-    if source.is_symlink() or reason not in _QUARANTINE_REASONS:
+    if not root.is_dir():
         raise BundleError("quarantine_path")
-    if not re.search(r"[0-9a-f]{64}", source.name):
+    try:
+        rel = source.relative_to(root)
+    except Exception as exc:
+        raise BundleError("quarantine_path") from exc
+    if not source.is_file() or source.is_symlink():
         raise BundleError("quarantine_path")
+    if not any(part == "ctxvm-shadow" for part in rel.parts):
+        raise BundleError("quarantine_path")
+    # Find matching attempt id in name
+    m = re.search(r"([0-9a-f]{64})", source.name)
+    if not m:
+        raise BundleError("quarantine_path")
+    attempt_hex = m.group(1)
+    attempt_id = "sha256:" + attempt_hex
+
     quarantine = root / "ctxvm-shadow" / "quarantine"
     quarantine.mkdir(mode=0o700, parents=True, exist_ok=True)
-    artifact_id = _digest(str(source.relative_to(root)))
+    artifact_id = _digest(str(rel))
     artifact_hex = _hex(artifact_id)
-    lock_path = quarantine / ".lock"
+
+    # intent matching / host quiescence / lock
+    intent_path = root / "ctxvm-shadow" / "attempts" / f"{attempt_hex}.json"
+    has_intent = intent_path.is_file()
+    if has_intent and not host_quiescent:
+        # forbidden with matching intent unless proven quiescent - caller must pass host_quiescent
+        return {
+            "schema": QUARANTINE_RESULT_SCHEMA, "artifact_id": artifact_id,
+            "status": "failed", "quarantined_at": _now(),
+            "errors": _sort_entries([_quarantine_error("live_attempt", str(rel))]), "warnings": [],
+        }
+    lock_path = root / "ctxvm-shadow" / "attempts" / f"{attempt_hex}.lock"
+    lock_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     lfd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
-    fcntl.flock(lfd, fcntl.LOCK_EX)
     try:
-        pending = {"schema": "ctxvm-quarantine-pending/v1", "artifact_id": artifact_id,
-                   "target_name_hash": _digest(source.name), "reason": reason,
-                   "quarantined_at": _now(), "operator_id_hash": _digest("ctxvm-recovery/v1")}
-        _publish_marker(quarantine, f"{artifact_hex}.pending.json", pending)
-        target_dir = quarantine / artifact_hex
-        target_dir.mkdir(mode=0o700, exist_ok=True)
-        target = target_dir / source.name
-        if target.exists():
-            raise BundleError("quarantine_conflict")
-        os.rename(str(source), str(target))
-        marker = {"schema": "ctxvm-quarantine-marker/v1", "artifact_id": artifact_id,
-                  "original_name_hash": _digest(source.name), "reason": reason,
-                  "quarantined_at": pending["quarantined_at"],
-                  "operator_id_hash": pending["operator_id_hash"]}
-        _publish_marker(quarantine, f"{artifact_hex}.json", marker)
+        try:
+            fcntl.flock(lfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return {
+                "schema": QUARANTINE_RESULT_SCHEMA, "artifact_id": artifact_id,
+                "status": "failed", "quarantined_at": _now(),
+                "errors": _sort_entries([_quarantine_error("live_attempt", str(rel))]), "warnings": [],
+            }
+        try:
+            # acquire quarantine lock too
+            qlock = quarantine / ".lock"
+            qfd = os.open(str(qlock), os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                fcntl.flock(qfd, fcntl.LOCK_EX)
+                pending = {"schema": "ctxvm-quarantine-pending/v1", "artifact_id": artifact_id,
+                           "target_name_hash": _digest(source.name), "reason": reason,
+                           "quarantined_at": _now(), "operator_id_hash": _digest("ctxvm-recovery/v1")}
+                _publish_marker(quarantine, f"{artifact_hex}.pending.json", pending)
+                target_dir = quarantine / artifact_hex
+                target_dir.mkdir(mode=0o700, exist_ok=True)
+                target = target_dir / source.name
+                if target.exists():
+                    return {
+                        "schema": QUARANTINE_RESULT_SCHEMA, "artifact_id": artifact_id,
+                        "status": "failed", "quarantined_at": _now(),
+                        "errors": _sort_entries([_quarantine_error("quarantine_conflict", str(rel))]),
+                        "warnings": [],
+                    }
+                try:
+                    os.rename(str(source), str(target))
+                except OSError as exc:
+                    return {
+                        "schema": QUARANTINE_RESULT_SCHEMA, "artifact_id": artifact_id,
+                        "status": "failed", "quarantined_at": _now(),
+                        "errors": _sort_entries([_quarantine_error("quarantine_io", str(rel))]),
+                        "warnings": [],
+                    }
+                marker = {"schema": "ctxvm-quarantine-marker/v1", "artifact_id": artifact_id,
+                          "original_name_hash": _digest(source.name), "reason": reason,
+                          "quarantined_at": pending["quarantined_at"],
+                          "operator_id_hash": pending["operator_id_hash"]}
+                _publish_marker(quarantine, f"{artifact_hex}.json", marker)
+                _fsync_dir(target_dir)
+                _fsync_dir(quarantine)
+            finally:
+                fcntl.flock(qfd, fcntl.LOCK_UN)
+                os.close(qfd)
+        finally:
+            fcntl.flock(lfd, fcntl.LOCK_UN)
     finally:
-        fcntl.flock(lfd, fcntl.LOCK_UN)
         os.close(lfd)
-    return {"schema": QUARANTINE_RESULT_SCHEMA, "artifact_id": artifact_id,
-            "status": "quarantined", "quarantined_at": _now(), "errors": [], "warnings": []}
+    return {
+        "schema": QUARANTINE_RESULT_SCHEMA, "artifact_id": artifact_id,
+        "status": "quarantined", "quarantined_at": _now(), "errors": [], "warnings": [],
+    }
 
 
 def _terminal_receipt(intent: Mapping[str, Any], store_root: Path) -> Dict[str, Any]:
-    """Build the deterministic interrupted rejection receipt for a still-live intent."""
+    """Build deterministic interrupted rejection receipt from durable canonical records."""
+    attempt_id = intent["attempt_id"]
+    counts = {key: 0 for key in _COUNT_KEYS}
+    records = _store_record_map(store_root, attempt_id)
+    counts["records_written"] = len(records)
+    counts["plan_attempts"] = len(records)
+    counts["selections"] = len(records)
+    counts["rejected"] = 1
     core = {
-        "schema": RECEIPT_SCHEMA, "attempt_id": intent["attempt_id"], "run_id": intent.get("run_id"),
-        "attempt": intent["attempt"], "shape": intent["shape"], "outcome": "rejected",
-        "rejection_reason": "interrupted", "started_at": intent["started_at"],
-        "ended_at": intent["started_at"], "rc": 124, "auth_model_failure": False,
-        "model_provider_failure": False, "failed_gates": ["attempt_interrupted"],
-        "counts": {key: 0 for key in _COUNT_KEYS},
+        "schema": RECEIPT_SCHEMA,
+        "attempt_id": attempt_id,
+        "run_id": intent.get("run_id") if isinstance(intent.get("run_id"), str) or intent.get("run_id") is None else None,
+        "attempt": intent.get("attempt", 1),
+        "shape": intent.get("shape", "read-once-pressure"),
+        "outcome": "rejected",
+        "rejection_reason": "interrupted",
+        "started_at": intent.get("started_at", _now()),
+        "ended_at": intent.get("started_at", _now()),
+        "rc": 124,
+        "auth_model_failure": False,
+        "model_provider_failure": False,
+        "failed_gates": ["attempt_interrupted"],
+        "counts": counts,
         "timings": {key: 0 for key in _TIMING_KEYS},
     }
-    core["counts"]["rejected"] = 1
-    core["plan_attempts"] = 1
+    # validate shape/attempt fields minimally
+    if core["shape"] not in _SHAPES:
+        core["shape"] = "read-once-pressure"
+    if not _validate_int(core["attempt"], minimum=1, maximum=2 ** 31 - 1):
+        core["attempt"] = 1
+    if not _validate_timestamp(core["started_at"]):
+        now = _now()
+        core["started_at"] = now
+        core["ended_at"] = now
+    core["ended_at"] = core["started_at"]
     return dict(core, receipt_id=_digest(core))
 
 
+def _try_lock_nb(path: Path):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(str(path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def _unlock_fd(fd) -> None:
+    if fd is None:
+        return
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
 def recover_store(store_root: Any) -> Dict[str, Any]:
-    """Explicit idempotent recovery with a deterministic result; unresolved evidence stays incomplete."""
+    """Explicit idempotent recovery with deterministic result; unresolved evidence stays incomplete."""
     root = Path(store_root).resolve()
     if not root.is_dir():
         raise BundleError("usage")
     started = _now()
     nonce = secrets.token_hex(8)
     store_root_id = _digest(str(root))
-    recovery_run_id = _digest({"started_at": started, "store_root_id": store_root_id,
-                               "recovery_nonce": nonce})
+    recovery_run_id = _digest({"started_at": started, "store_root_id": store_root_id, "recovery_nonce": nonce})
     base = root / "ctxvm-shadow"
-    actions: list = []
-    errors: list = []
-    warnings: list = []
-    quarantined: list = []
-    # Promote temp artifacts whose identical final artifact is already durable.
-    for temp in sorted(base.rglob("*.tmp")):
-        final = temp.with_name(temp.name.split("-", 2)[-1]) if temp.name.startswith(".") else None
-        if final is not None and final.exists() and final.read_bytes() == temp.read_bytes():
-            temp.unlink(missing_ok=True)
-            actions.append({"kind": "temp_promoted", "id": _digest(str(temp.relative_to(base)))})
-        else:
-            errors.append(_error("unresolved_temp", str(temp.relative_to(base)), "temp_promoted"))
-    # Terminalize intents lacking a durable receipt.
-    intents = base / "attempts"
-    receipts = base / "receipts"
-    if intents.is_dir():
-        for path in sorted(intents.glob("*.json")):
-            if (receipts / path.name).is_file():
+    actions = []
+    errors = []
+    warnings = []
+    quarantined = []
+    reconciled_run_ids = set()
+
+    def add_action(kind: str, item_id: str):
+        actions.append({"kind": kind, "id": item_id})
+
+    # 1. scan temps
+    temps = sorted([p for p in base.rglob("*.tmp") if p.is_file()]) if base.is_dir() else []
+    unresolved = []
+    for temp in temps:
+        # Try to resolve receipt temps: .receipt-<attempt_hex>-<nonce>.tmp
+        m = re.fullmatch(r"\.receipt-([0-9a-f]{64})-([0-9a-f]{16})\.tmp", temp.name)
+        if m and temp.parent.name == "receipts":
+            attempt_hex = m.group(1)
+            final = temp.parent / f"{attempt_hex}.json"
+            try:
+                receipt = validate_receipt(_read_json(temp, reason="receipt_schema"))
+            except BundleError:
+                unresolved.append(temp)
+                errors.append(_error("unresolved_temp", str(temp.relative_to(base)), "temp_promoted"))
                 continue
-            receipt = _terminal_receipt(_read_json(path), root)
-            receipts.mkdir(mode=0o700, parents=True, exist_ok=True)
-            final = receipts / path.name
-            temp = receipts / f".receipt-{path.stem}-{secrets.token_hex(8)}.tmp"
-            fd = os.open(str(temp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            if receipt.get("attempt_id") != "sha256:" + attempt_hex:
+                unresolved.append(temp)
+                errors.append(_error("unresolved_temp", str(temp.relative_to(base)), "temp_promoted"))
+                continue
+            if final.exists():
+                try:
+                    existing = final.read_bytes()
+                    if existing == _stored(receipt):
+                        temp.unlink(missing_ok=True)
+                        add_action("temp_promoted", receipt["receipt_id"])
+                        continue
+                except OSError:
+                    pass
+                unresolved.append(temp)
+                errors.append(_error("receipt_conflict", str(temp.relative_to(base)), "temp_promoted"))
+                continue
+            # Only promote non-written receipt with lock/quiescence
+            if receipt.get("outcome") == "written":
+                unresolved.append(temp)
+                errors.append(_error("unresolved_temp", str(temp.relative_to(base)), "temp_promoted"))
+                continue
+            intent_path = base / "attempts" / f"{attempt_hex}.json"
+            if not intent_path.is_file():
+                unresolved.append(temp)
+                errors.append(_error("intent_missing", str(temp.relative_to(base)), "temp_promoted"))
+                continue
+            lock = _try_lock_nb(base / "attempts" / f"{attempt_hex}.lock")
+            if lock is None:
+                unresolved.append(temp)
+                errors.append(_error("live_attempt", str(temp.relative_to(base)), "temp_promoted"))
+                continue
             try:
-                os.write(fd, _stored(receipt))
-                os.fsync(fd)
+                try:
+                    os.link(str(temp), str(final))
+                    _fsync_dir(final.parent)
+                    temp.unlink(missing_ok=True)
+                    add_action("receipt_published", receipt["receipt_id"])
+                except FileExistsError:
+                    try:
+                        if final.read_bytes() == _stored(receipt):
+                            temp.unlink(missing_ok=True)
+                            add_action("temp_promoted", receipt["receipt_id"])
+                        else:
+                            unresolved.append(temp)
+                            errors.append(_error("receipt_conflict", str(final.relative_to(base)), "receipt_published"))
+                    except OSError:
+                        unresolved.append(temp)
+                        errors.append(_error("io_error", str(final.relative_to(base)), "receipt_published"))
             finally:
-                os.close(fd)
+                _unlock_fd(lock)
+            continue
+
+        # other temps remain unresolved for now
+        unresolved.append(temp)
+        errors.append(_error("unresolved_temp", str(temp.relative_to(base)), "temp_promoted"))
+
+    # 3/4/5 basic: ensure final bundles are internally valid and record sets match; publish missing link/receipt for written
+    if (base / "bundles").is_dir():
+        for attempt_dir in sorted([p for p in (base / "bundles").iterdir() if p.is_dir()]):
+            attempt_hex = attempt_dir.name
+            bundle_dirs = sorted([p for p in attempt_dir.iterdir() if p.is_dir()])
+            for bdir in bundle_dirs:
+                try:
+                    manifest = validate_manifest(_read_json(bdir / "manifest.json", reason="manifest_schema"))
+                except BundleError as exc:
+                    errors.append(_error(exc.reason, str((bdir / "manifest.json").relative_to(base)), "bundle_freeze"))
+                    continue
+                try:
+                    internal = verify_bundle_internal(bdir, checkers=None)
+                    if internal["status"] != "pass":
+                        # missing injected oracles make it fail closed; do not publish
+                        continue
+                    verify_bundle_record_set(bdir, root)
+                except BundleError as exc:
+                    errors.append(_error(exc.reason, str(bdir.relative_to(base)), "canonical_records"))
+                    continue
+                aid = manifest["attempt_id"]
+                ah = _hex(aid)
+                link_path = base / "attempt-bundles" / f"{ah}.json"
+                receipt_path = base / "receipts" / f"{ah}.json"
+                receipt_obj = _read_json(bdir / "receipt.json", reason="receipt_schema")
+                # publish receipt from bundle
+                if not receipt_path.exists():
+                    receipts_dir = base / "receipts"
+                    receipts_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    t = receipts_dir / f".receipt-{ah}-{secrets.token_hex(8)}.tmp"
+                    fd = os.open(str(t), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    try:
+                        os.write(fd, _stored(receipt_obj))
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
+                    try:
+                        os.link(str(t), str(receipt_path))
+                        _fsync_dir(receipts_dir)
+                        add_action("receipt_published", receipt_obj.get("receipt_id", "sha256:" + "0" * 64))
+                    except FileExistsError:
+                        pass
+                    t.unlink(missing_ok=True)
+                # publish link
+                if not link_path.exists() and len(bundle_dirs) == 1:
+                    link = {
+                        "schema": "ctxvm-attempt-bundle-link/v1",
+                        "attempt_id": aid,
+                        "bundle_id": manifest["bundle_id"],
+                        "receipt_id": manifest["receipt_id"],
+                        "link_id": _digest({"attempt_id": aid, "bundle_id": manifest["bundle_id"], "receipt_id": manifest["receipt_id"]}),
+                        "published_at": _now(),
+                    }
+                    ldir = base / "attempt-bundles"
+                    ldir.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    t = ldir / f".attempt-bundle-{ah}-{secrets.token_hex(8)}.tmp"
+                    fd = os.open(str(t), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    try:
+                        os.write(fd, _stored(link))
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
+                    try:
+                        os.link(str(t), str(link_path))
+                        _fsync_dir(ldir)
+                        add_action("link_published", link["link_id"])
+                    except FileExistsError:
+                        pass
+                    t.unlink(missing_ok=True)
+
+    # 7. terminalize intents lacking receipts
+    intents_dir = base / "attempts"
+    receipts_dir = base / "receipts"
+    if intents_dir.is_dir():
+        for ipath in sorted(intents_dir.glob("*.json")):
+            ah = ipath.stem
+            rpath = receipts_dir / f"{ah}.json"
+            if rpath.exists():
+                continue
+            lock = _try_lock_nb(intents_dir / f"{ah}.lock")
+            if lock is None:
+                errors.append(_error("live_attempt", str(ipath.relative_to(base)), "intent_terminalized"))
+                continue
             try:
-                os.link(str(temp), str(final))
-                actions.append({"kind": "intent_terminalized", "id": receipt["receipt_id"]})
-                actions.append({"kind": "receipt_published", "id": receipt["receipt_id"]})
-            except FileExistsError:
-                warnings.append({"code": "timing_skew", "path": str(final.relative_to(base)),
-                                 "message": "receipt_already_published"})
-            temp.unlink(missing_ok=True)
+                intent = _read_json(ipath, reason="intent_schema")
+                rec = _terminal_receipt(intent, root)
+                receipts_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+                t = receipts_dir / f".receipt-{ah}-{secrets.token_hex(8)}.tmp"
+                fd = os.open(str(t), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                try:
+                    os.write(fd, _stored(rec))
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+                try:
+                    os.link(str(t), str(rpath))
+                    _fsync_dir(receipts_dir)
+                    add_action("intent_terminalized", rec["receipt_id"])
+                    add_action("receipt_published", rec["receipt_id"])
+                except FileExistsError:
+                    pass
+                t.unlink(missing_ok=True)
+            except BundleError as exc:
+                errors.append(_error(exc.reason, str(ipath.relative_to(base)), "intent_terminalized"))
+            finally:
+                _unlock_fd(lock)
+
+    # 12. reconcile
     try:
         rec = reconcile_run(root)
-        actions.append({"kind": "counter_reconciled", "id": rec["reconciliation_id"]})
-        errors.extend(rec["errors"])
-        reconciled_run_ids = [None]
+        add_action("counter_reconciled", rec["reconciliation_id"])
+        errors.extend(rec.get("errors", []))
+        warnings.extend(rec.get("warnings", []))
+        rr = rec.get("reconciled_run_ids")
+        if isinstance(rr, list):
+            reconciled_run_ids.update([x for x in rr if x is None or isinstance(x, str)])
+        else:
+            reconciled_run_ids.add(rec.get("run_id"))
     except BundleError as exc:
         errors.append(_error(exc.reason, None, "counter_reconciled"))
-        reconciled_run_ids = [None]
-    status = "failed" if any(item["code"] in {"quarantine_conflict", "attempt_conflict",
-                                               "receipt_mismatch"} for item in errors) else \
-              ("incomplete" if errors else "complete")
+        reconciled_run_ids.add(None)
+
+    dedup_errors = _sort_entries(errors)
+    dedup_warnings = _sort_entries(warnings)
+    status = "failed" if any(e.get("code") in {"quarantine_conflict", "attempt_conflict", "receipt_conflict"} for e in dedup_errors) else \
+             ("incomplete" if dedup_errors else "complete")
     finished = _now()
-    core = {"schema": RECOVERY_RESULT_SCHEMA, "recovery_run_id": recovery_run_id,
-            "recovery_nonce": nonce, "status": status, "started_at": started,
-            "finished_at": finished,
-            "actions": sorted({(item["kind"], item["id"]): item for item in actions}.values(),
-                              key=lambda item: (item["kind"], item["id"])),
-            "quarantined": sorted(set(quarantined)), "reconciled_run_ids": reconciled_run_ids,
-            "errors": _sort_entries(errors), "warnings": _sort_entries(warnings)}
+    core = {
+        "schema": RECOVERY_RESULT_SCHEMA,
+        "recovery_run_id": recovery_run_id,
+        "recovery_nonce": nonce,
+        "status": status,
+        "started_at": started,
+        "finished_at": finished,
+        "actions": sorted({(a["kind"], a["id"]): a for a in actions if isinstance(a, dict)}.values(),
+                          key=lambda a: (str(a.get("kind", "")), str(a.get("id", "")))),
+        "quarantined": sorted(set(quarantined)),
+        "reconciled_run_ids": sorted(reconciled_run_ids, key=lambda x: (0, "") if x is None else (1, str(x))),
+        "errors": dedup_errors,
+        "warnings": dedup_warnings,
+    }
     recovery_id = _digest(core)
     return dict(core, recovery_id=recovery_id)

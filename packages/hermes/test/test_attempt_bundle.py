@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -238,8 +239,58 @@ class TestVerifier:
         _setup(tmp_path)
         temp = tmp_path / "ctxvm-shadow" / "receipts" / f".receipt-{ab._hex(ATTEMPT)}-abc123.tmp"
         temp.write_bytes(b"partial")
-        result = ab.quarantine_temp(tmp_path, temp, "operator_resolved")
+        result = ab.quarantine_temp(tmp_path, temp, "operator_resolved", host_quiescent=True)
         assert result["schema"] == ab.QUARANTINE_RESULT_SCHEMA
         recovery = ab.recover_store(tmp_path)
         assert recovery["schema"] == ab.RECOVERY_RESULT_SCHEMA
         assert recovery["recovery_id"].startswith("sha256:")
+
+
+    def test_review_regressions(self, tmp_path):
+        _, _, frozen, bundle = _setup(tmp_path)
+        result = ab.verify_bundle_internal(bundle, checkers=PASS_CHECKERS)
+        ids = [c["id"] for c in result["checks"]]
+        assert "session_purity" in ids
+        assert len(ids) == len(set(ids))
+        manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
+        assert all(m["visibility"] == "private" for m in manifest["members"])
+
+        try:
+            ab.validate_manifest(dict(manifest, verifier_version="9.9.9"))
+            assert False, "expected unsupported_version"
+        except ab.BundleError as exc:
+            assert exc.reason == "unsupported_version"
+
+        bad_manifest = dict(manifest)
+        bad_manifest["members"] = [manifest["members"][0], manifest["members"][0]]
+        bad_manifest["bundle_id"] = ab._digest({k: bad_manifest[k] for k in ab._manifest_core_fields()})
+        try:
+            ab.validate_manifest(bad_manifest)
+            assert False, "expected duplicate rejection"
+        except ab.BundleError:
+            pass
+
+        (tmp_path / "ctxvm-shadow" / "attempts" / (ab._hex(ATTEMPT) + ".json")).unlink()
+        result2 = ab.verify_bundle(bundle, str(tmp_path), checkers=PASS_CHECKERS)
+        assert result2["status"] == "fail"
+        intent_check = [c for c in result2["checks"] if c["id"] == "attempt_intent"][0]
+        assert intent_check["status"] == "fail"
+
+    def test_written_receipt_verifies_bundle(self, tmp_path):
+        _setup(tmp_path)
+        receipt_path = tmp_path / "ctxvm-shadow" / "receipts" / (ab._hex(ATTEMPT) + ".json")
+        bundle = tmp_path / "ctxvm-shadow" / "bundles" / ab._hex(ATTEMPT)
+        shutil.rmtree(bundle)
+        result = ab.verify_receipt(receipt_path, tmp_path)
+        assert result["status"] == "invalid"
+
+    def test_record_admission_requires_link(self, tmp_path):
+        _, _, _, bundle = _setup(tmp_path)
+        result = ab.verify_bundle(bundle, str(tmp_path), checkers=PASS_CHECKERS)
+        link = tmp_path / "ctxvm-shadow" / "attempt-bundles" / (ab._hex(ATTEMPT) + ".json")
+        link.unlink()
+        try:
+            ab.record_admission(result, str(tmp_path))
+            assert False, "expected bundle_link_missing"
+        except ab.BundleError as exc:
+            assert exc.reason == "bundle_link_missing"

@@ -60,7 +60,7 @@ def main(argv=None) -> int:
                 host_quiescent=args.host_quiescent)
             _emit(result, args.json)
             _diagnostics(result)
-            return 0
+            return {"quarantined": 0, "failed": 1}.get(result.get("status"), 1)
         if args.receipt:
             if not args.store_root:
                 raise ab.BundleError("usage")
