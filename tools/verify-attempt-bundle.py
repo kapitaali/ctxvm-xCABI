@@ -19,6 +19,7 @@ for _path in (str(_PKG), str(_PKG / "src"), str(_PKG / "live")):
 
 import attempt_bundle as ab  # noqa: E402
 import experiment_lease as el  # noqa: E402
+import session_context as sc  # noqa: E402
 
 
 def _emit(value: dict, as_json: bool) -> None:
@@ -26,6 +27,10 @@ def _emit(value: dict, as_json: bool) -> None:
         print(json.dumps(value, sort_keys=True, separators=(",", ":")))
     else:
         print(value.get("status") or value.get("outcome") or "unknown")
+
+
+def _read_json_strict(path: str):
+    return sc.load_json_strict(Path(path).read_text(encoding="utf-8"))
 
 
 def _diagnostics(value: dict) -> None:
@@ -55,12 +60,10 @@ def main(argv=None) -> int:
             if not args.lease_proof:
                 raise ab.BundleError("usage")
             try:
-                lease = json.loads(Path(args.verify_lease).read_text(encoding="utf-8"))
-                proof = json.loads(Path(args.lease_proof).read_text(encoding="utf-8"))
-                manifest = (json.loads(Path(args.manifest).read_text(encoding="utf-8"))
-                            if args.manifest else None)
-                context = (json.loads(Path(args.session_context).read_text(encoding="utf-8"))
-                           if args.session_context else None)
+                lease = _read_json_strict(args.verify_lease)
+                proof = _read_json_strict(args.lease_proof)
+                manifest = _read_json_strict(args.manifest) if args.manifest else None
+                context = _read_json_strict(args.session_context) if args.session_context else None
             except (OSError, ValueError):
                 raise ab.BundleError("usage") from None
             valid = el.verify_lease_proof(proof, lease, context, manifest)
@@ -77,7 +80,7 @@ def main(argv=None) -> int:
             owner_proofs = None
             if args.owner_proof:
                 try:
-                    proof = json.loads(Path(args.owner_proof).read_text(encoding="utf-8"))
+                    proof = _read_json_strict(args.owner_proof)
                 except (OSError, ValueError):
                     raise ab.BundleError("usage") from None
                 owner_proofs = {proof.get("owner_instance_id"): proof}
@@ -91,7 +94,7 @@ def main(argv=None) -> int:
             owner_dead = None
             if args.owner_proof:
                 try:
-                    owner_dead = json.loads(Path(args.owner_proof).read_text(encoding="utf-8"))
+                    owner_dead = _read_json_strict(args.owner_proof)
                 except (OSError, ValueError):
                     raise ab.BundleError("usage") from None
             result = ab.quarantine_temp(
