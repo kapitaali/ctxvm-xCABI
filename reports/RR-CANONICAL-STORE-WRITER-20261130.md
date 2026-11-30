@@ -1,12 +1,12 @@
 # RR-CANONICAL-STORE-WRITER-20261130 — implementation report
 
 Implementation lane for `design/experiment-runs/CTXVM-CANONICAL-STORE-WRITER-CARD-20261130.md`.
-Plugin **0.13.50** (ctxvm `2eea69f`); host H6 `58a570080a9d142739e2a6d63273e3e24bba0f2d` unchanged.
+Plugin **0.13.50** (ctxvm `2eea69f`, hardened in `94c8953`); host H6 `58a570080a9d142739e2a6d63273e3e24bba0f2d` unchanged.
 Installed copy remains 0.13.37. No sync, restart, live call, corpus growth, publish, or push.
 
 ## 1. Module
 
-`packages/hermes/live/canonical_store.py` (382 lines). Pure plugin lane; no host file was touched.
+`packages/hermes/live/canonical_store.py` (391 lines). Pure plugin lane; no host file was touched.
 
 Public surface:
 
@@ -92,8 +92,9 @@ content-free diagnostic; it never rolls back or rejects the committed record.
 
 `shadowPlanAttempts`, `shadowUnbound`, `shadowRejected`, `shadowSelections`, `mirrorFailed`.
 Increments happen only after the terminal result (durable commit, duplicate, or rejection);
-`shadowSelections` counts new canonical records only. Diagnostics hold outcome/reason/record-id
-only, bounded to 50 entries.
+`shadowSelections` counts new canonical records only. Counters and diagnostics are guarded by one
+module lock for hook-worker and cleanup concurrency. Diagnostics hold outcome/reason/record-id only,
+bounded to 50 entries.
 
 ## 8. Regressions (`packages/hermes/test/test_canonical_store.py`, 13)
 
