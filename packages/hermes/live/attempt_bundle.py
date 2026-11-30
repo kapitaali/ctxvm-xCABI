@@ -1722,7 +1722,7 @@ def quarantine_temp(store_root: Any, temp_path: Any, reason: str,
         intent_lock = lfd  # hold through the quarantine mutation
 
     # No matching intent
-    if not host_quiescent:
+    if not has_intent and not host_quiescent:
         # only orphan_temp may proceed without quiescence in limited cases; be conservative.
         if reason != "orphan_temp":
             return fail("quarantine_conflict")

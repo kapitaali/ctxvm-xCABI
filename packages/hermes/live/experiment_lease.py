@@ -527,6 +527,7 @@ def check_quiescence(store_root: Any, intent: Any, *, host_owner_dead: Any = Non
             return QuiescenceResult(False, "owner_proof_invalid", owner, run_id, fencing)
         if proof["state"] == "alive":
             return QuiescenceResult(False, "owner_alive", owner, run_id, fencing)
+        return QuiescenceResult(True, "owner_dead", owner, run_id, fencing)
     if run_id is None:
         if proof is None:
             return QuiescenceResult(False, "owner_proof_missing", owner, None, None)
@@ -545,8 +546,6 @@ def check_quiescence(store_root: Any, intent: Any, *, host_owner_dead: Any = Non
         return QuiescenceResult(False, "lease_mismatch", owner, run_id, fencing)
     if lease["status"] in _TERMINAL:
         return QuiescenceResult(True, "lease_" + lease["status"], owner, run_id, fencing)
-    if proof is not None:
-        return QuiescenceResult(True, "owner_dead", owner, run_id, fencing)
     return QuiescenceResult(False, "lease_active", owner, run_id, fencing)
 
 
