@@ -149,6 +149,17 @@ class TestEnvelope(_Base):
             cs.canonical_record_bytes(envelope)
         assert caught.value.reason == "record_id_mismatch"
 
+    def test_context_object_with_as_dict_is_normalized(self):
+        class DuckContext:
+            def __init__(self, value):
+                self.value = value
+
+            def as_dict(self):
+                return dict(self.value)
+
+        envelope = cs.build_envelope(DuckContext(self.context), ATTEMPT, _record())
+        assert envelope["session_key"] == sc.session_key(self.context)
+
 
 class TestCommit(_Base):
     def test_written_file_layout_mode_and_mirror(self, tmp_path):
@@ -176,6 +187,13 @@ class TestCommit(_Base):
         assert changed.outcome == "rejected"
         assert changed.reason == "canonical_record_mismatch"
         assert cs.counters()["shadowRejected"] == 1
+
+    def test_b1_invalid_inner_string_is_a_typed_rejection(self, tmp_path):
+        result = self.write(tmp_path, record=_record(self.page_id, ts="bad\ud800ts"))
+        assert result.outcome == "rejected"
+        assert result.reason == "invalid_record"
+        assert self.files(tmp_path) == []
+        assert cs.counters()["shadowSelections"] == 0
 
     def test_lock_contention_writes_nothing(self, tmp_path):
         session_hash = sc.session_key(self.context).split(":", 1)[1]

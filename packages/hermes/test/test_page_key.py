@@ -34,6 +34,7 @@ class PageKeyContractTests(unittest.TestCase):
     def test_exact_fields_canonical_bytes_and_digest(self):
         key = pk.parse_page_key(page_key())
         self.assertIsNotNone(key)
+        self.assertEqual(pk.parse_page_key(key), key)
         self.assertEqual(pk.canonical_page_key(key), {
             "schema": "ctxvm-page-key/v1",
             "logical_ref": "tool:read_file(path=\"a.md\")",

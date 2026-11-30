@@ -75,7 +75,10 @@ def _validate_logical_ref(value: Any) -> str:
 
 def canonical_page_key(value: Any) -> Dict[str, Any]:
     """The exact three-field object, or a PageKeyError. Never repairs."""
-    if isinstance(value, PageKey):
+    as_dict = getattr(value, "as_dict", None)
+    if callable(as_dict):
+        value = as_dict()  # duck-type across package/flat imports
+    elif isinstance(value, PageKey):
         value = value.as_dict()
     if isinstance(value, str):
         try:

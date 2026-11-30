@@ -22,12 +22,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional
 
-try:  # package import (`live.canonical_store`)
-    from . import context_engine as _ce
-    from . import page_key as _page_key
-    from . import session_context as _sc
-    from .shadow_schema import ShadowSchemaError, validate_record
-except ImportError:  # flat import (the test suite puts `live/` itself on sys.path)
+try:  # package import first: shares state with the adapter's live.context_engine
+    from live import context_engine as _ce
+    from live import page_key as _page_key
+    from live import session_context as _sc
+    from live.shadow_schema import ShadowSchemaError, validate_record
+except ImportError:  # flat fallback (a bare live/ on sys.path without the package root)
     import context_engine as _ce  # type: ignore[no-redef]
     import page_key as _page_key  # type: ignore[no-redef]
     import session_context as _sc  # type: ignore[no-redef]
@@ -101,9 +101,10 @@ def _note(outcome: str, reason: Optional[str], record_id: Optional[str] = None) 
 
 
 def reset_counters() -> None:
-    for key in COUNTERS:
-        COUNTERS[key] = 0
-    DIAGNOSTICS.clear()
+    with _STATE_LOCK:
+        for key in COUNTERS:
+            COUNTERS[key] = 0
+        DIAGNOSTICS.clear()
 
 
 def _bounded_int(value: Any) -> Optional[int]:
@@ -135,7 +136,14 @@ def record_id_for(attempt_id: str, session_context_hash: str, call_index: Any,
 
 def build_envelope(session_context: Any, attempt_id: Any, record: Any) -> Dict[str, Any]:
     """Validate the inner record and SessionContext, then return the exact nine-field envelope."""
-    context = _sc.parse_session_context(session_context)
+    # Normalize imported dataclass values before parsing: a package-imported SessionContext is not
+    # an instance of a flat-imported module's class, even though its mapping is identical.
+    as_dict = getattr(session_context, "as_dict", None)
+    candidate = as_dict() if callable(as_dict) else session_context
+    try:
+        context = _sc.parse_session_context(candidate)
+    except _sc.SessionContextError as exc:
+        raise CanonicalRecordError("invalid_session_context") from exc
     if context is None:
         raise CanonicalRecordError("invalid_session_context")
     if not isinstance(record, Mapping):
@@ -206,8 +214,8 @@ def _terminal(result: WriteResult) -> WriteResult:
             COUNTERS["shadowRejected"] += 1
             COUNTERS["shadowPlanAttempts"] += 1
         elif result.outcome == "unbound":
+            # Unbound is diagnostic only (contract §5.4): no attempt increment.
             COUNTERS["shadowUnbound"] += 1
-            COUNTERS["shadowPlanAttempts"] += 1
         elif result.outcome == "written" and not result.duplicate:
             COUNTERS["shadowSelections"] += 1
             COUNTERS["shadowPlanAttempts"] += 1
@@ -250,6 +258,7 @@ def _write_temp(directory: Path, payload: bytes, name: str) -> Path:
     temp = directory / name
     fd = os.open(str(temp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
+        os.fchmod(fd, 0o600)
         with os.fdopen(fd, "wb", closefd=False) as handle:
             handle.write(payload)
             handle.flush()
@@ -301,7 +310,11 @@ def write_record(*, root: Any, session_id: Any, session_context: Any, attempt_id
     if not isinstance(root, str) or not os.path.isabs(root) or not os.path.isdir(root):
         return _terminal(WriteResult(outcome="rejected", reason="invalid_root"))
 
-    payload = _sc.canonical_json_bytes(envelope) + b"\n"
+    try:
+        payload = canonical_record_bytes(envelope)
+    except (CanonicalRecordError, _sc.SessionContextError) as exc:
+        reason = exc.reason if isinstance(exc, CanonicalRecordError) else "invalid_record"
+        return _terminal(WriteResult(outcome="rejected", reason=reason))
     root = os.path.realpath(root)
     session_hash = envelope["session_key"].split(":", 1)[1]
     record_hash = envelope["record_id"].split(":", 1)[1]
