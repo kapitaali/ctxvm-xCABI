@@ -125,3 +125,14 @@ admissions are validated for `admission_id`/core consistency. Added regression
 
 Verification after fix4: 18 targeted tests pass; full Hermes plugin 391 passed, 15 subtests. No live-path
 wiring, sync, restart, live call, corpus growth, publication, or push.
+
+## 10. Independent re-review acceptance (2026-11-30)
+
+Independent re-review accepted the AttemptBundle/verifier plane at `757bf6c`. Blocking D.6 10-11 gap
+resolved; no new blocking defects found in reviewed scope. Evidence: 18 targeted pass; 391 full Hermes
+pass / 15 subtests.
+
+Non-blocking carry-forward: recovery/CLI oracle checks fail-closed without injected checkers; matching-intent
+quarantine conservative fail-closed; recovery places D.6 10-11 before intent terminalization (low-risk spec-order
+deviation); CI/rehearsal/handoff-hygiene not run in dirty workspace. No live-path wiring, sync, restart, live
+call, corpus growth, publication, or push.
