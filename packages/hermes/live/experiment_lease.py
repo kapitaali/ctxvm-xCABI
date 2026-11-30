@@ -502,7 +502,7 @@ def _validate_intent(intent: Any) -> Dict[str, Any]:
         raise LeaseError("intent_schema")
     required = {"schema", "attempt_id", "run_id", "owner_instance_id", "attempt", "shape",
                 "started_at", "profile_id", "fencing_token"}
-    if not required.issubset(set(intent.keys())):
+    if set(intent.keys()) != required:
         raise LeaseError("intent_schema")
     if intent.get("schema") != "ctxvm-attempt-intent/v1":
         raise LeaseError("intent_schema")
@@ -524,11 +524,8 @@ def _validate_intent(intent: Any) -> Dict[str, Any]:
         raise LeaseError("intent_schema")
     if fencing is not None and not _int(fencing):
         raise LeaseError("intent_schema")
-    try:
-        norm_profile = _sc.normalize_context_id(profile_id)
-    except _sc.SessionContextError:
-        raise LeaseError("intent_schema")
-    if norm_profile is None:
+    norm_profile = _sc.normalize_context_id(profile_id)
+    if norm_profile is None or norm_profile != profile_id:
         raise LeaseError("intent_schema")
     if not isinstance(shape, str) or not shape:
         raise LeaseError("intent_schema")

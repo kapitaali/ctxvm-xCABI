@@ -269,6 +269,16 @@ class TestQuiescence:
                                    host_owner_dead=_owner_proof(owner_instance_id="sha256:" + "b" * 32)
                                    ).reason == "owner_proof_invalid"
 
+    def test_intent_schema_is_exact(self):
+        extra = _intent(extra=1)
+        assert el.prove_quiescence(self.root, extra).reason == "intent_schema"
+        missing = _intent()
+        missing.pop("profile_id")
+        assert el.prove_quiescence(self.root, missing).reason == "intent_schema"
+        nfd = _intent(profile_id="w8-shadow")
+        nfd["profile_id"] = "w8-shadow".replace("s", "s\u0301")
+        assert el.prove_quiescence(self.root, nfd).reason == "intent_schema"
+
     def test_stale_token_refuses(self):
         intent = _intent(fencing_token=2)
         assert el.prove_quiescence(self.root, intent).reason == "lease_mismatch"
