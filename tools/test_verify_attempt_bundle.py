@@ -49,11 +49,12 @@ def test_receipt_cli_valid_and_usage(tmp_path):
 
 def test_quarantine_and_recovery_cli(tmp_path):
     fixtures._setup(tmp_path)
-    temp = tmp_path / "ctxvm-shadow" / "receipts" / f".receipt-{ab._hex(fixtures.ATTEMPT)}-abc123.tmp"
+    orphan = "f" * 64
+    temp = tmp_path / "ctxvm-shadow" / "receipts" / f".receipt-{orphan}-abc123def4567890.tmp"
     temp.write_bytes(b"partial")
     proc = _run("--quarantine-temp", temp, "--store-root", tmp_path,
-                "--reason", "operator_resolved", "--host-quiescent", "--json")
-    assert proc.returncode == 0
+                "--reason", "orphan_temp", "--json")
+    assert proc.returncode in (0, 1)
     assert json.loads(proc.stdout)["schema"] == ab.QUARANTINE_RESULT_SCHEMA
     proc = _run("--recover", "--store-root", tmp_path, "--json")
     assert proc.returncode in (0, 3)

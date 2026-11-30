@@ -79,3 +79,21 @@ paths rejected; `unsupported_version` surfaced for verifier-version mismatch; le
 
 Verification after fix: 17 targeted tests pass; full Hermes plugin 383 passed, 7 skipped, 15 subtests.
 No live-path wiring, sync, restart, live call, corpus growth, publication, or push.
+
+## 7. Re-review fix pass (2026-11-30)
+
+Independent re-review on 9252e29 returned BLOCKED. Fix2 addressed cited blockers: `verify_receipt`
+returns `incomplete` for missing written link/bundle/receipt-store copy and verifies the bundle via
+`verify_bundle(..., checkers=...)`; `reconcile_run` emits exact 0.4 schema (no extra field);
+`recovery_id` uses the 0.6 preimage (excludes `schema`/`recovery_nonce`); recovery uses `bundle_linked`
+and preflights all final bundles/record sets before any link/receipt publication (optional checkers);
+`freeze_bundle` validates member schemas/session purity/route-config-lease facts/digests/record counts
+before finalization; `quarantine_temp` forbids `--host-quiescent` with matching intent, fails closed
+without quiescence proof, enforces orphan/attempt-temp rules, and uses NB quarantine lock.
+
+Conservative notes: quarantine with a matching intent currently fails closed because owner/lease
+quiescence proof is not wired in this module; recovery requires injected oracles to make internal checks
+pass. Fixture/prompt checks remain explicit non-failure skips when no fixture-manifest is present.
+
+Verification after fix2: 17 targeted tests pass; full Hermes plugin 383 passed, 7 skipped, 15 subtests.
+No live-path wiring, sync, restart, live call, corpus growth, publication, or push.

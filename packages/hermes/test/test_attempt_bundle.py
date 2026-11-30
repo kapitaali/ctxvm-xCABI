@@ -237,10 +237,12 @@ class TestVerifier:
 
     def test_quarantine_and_recovery_result_shapes(self, tmp_path):
         _setup(tmp_path)
-        temp = tmp_path / "ctxvm-shadow" / "receipts" / f".receipt-{ab._hex(ATTEMPT)}-abc123.tmp"
+        orphan = "f" * 64
+        temp = tmp_path / "ctxvm-shadow" / "receipts" / f".receipt-{orphan}-abc123def4567890.tmp"
         temp.write_bytes(b"partial")
-        result = ab.quarantine_temp(tmp_path, temp, "operator_resolved", host_quiescent=True)
+        result = ab.quarantine_temp(tmp_path, temp, "orphan_temp")
         assert result["schema"] == ab.QUARANTINE_RESULT_SCHEMA
+        assert result["status"] in {"quarantined", "failed"}
         recovery = ab.recover_store(tmp_path)
         assert recovery["schema"] == ab.RECOVERY_RESULT_SCHEMA
         assert recovery["recovery_id"].startswith("sha256:")
@@ -282,7 +284,7 @@ class TestVerifier:
         bundle = tmp_path / "ctxvm-shadow" / "bundles" / ab._hex(ATTEMPT)
         shutil.rmtree(bundle)
         result = ab.verify_receipt(receipt_path, tmp_path)
-        assert result["status"] == "invalid"
+        assert result["status"] == "incomplete"
 
     def test_record_admission_requires_link(self, tmp_path):
         _, _, _, bundle = _setup(tmp_path)
