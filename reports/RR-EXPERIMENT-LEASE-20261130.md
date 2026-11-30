@@ -128,3 +128,18 @@ Regressions added: truncate-failure fail-closed issue, partial-intent quiescence
 post-publish-lock intent recheck for attempt-temp quarantine. Green: 31 targeted, full Hermes
 411 pass/7 skip/15 subtests in worktree (7 release-bin skips env-only), committed rehearsal 4/4.
 No live-path wiring, sync, restart, live call, corpus growth, publication, or push.
+## 10. Independent rereview fix2 (2026-11-30)
+
+Independent contract/store and integration/safety re-reviews on b95656e returned BLOCKED. Fix2
+(bf6e143) addressed: (1) `experiment_lease._audit_lines` fails closed on unreadable authoritative
+audit (FileNotFound => no audit, OSError on existing audit => `LeaseError("io_error")`), preventing
+quiescence proof from stale/tampered materialized cache; (2) `quarantine_temp` reuses existing
+pending marker `reason/quarantined_at/operator_id_hash` per D.6 and returns structured
+`quarantine_conflict` when supplied reason differs; escaped `BundleError` from marker publication is
+converted to structured failure; (3) source directory fsynced after quarantine move; (4) specific
+quiescence refusal reason codes (`owner_proof_invalid/missing/alive`, `lease_active/mismatch/terminal`)
+propagated through quarantine/recovery errors.
+
+Regressions added for unreadable authoritative audit fail-closed and pending-marker reuse/conflict.
+Green: 49 targeted, full Hermes 421 pass/15 subtests, `git diff --check` clean. CI/rehearsal not run
+in dirty workspace. No live-path wiring, sync, restart, live call, corpus growth, publication, or push.
