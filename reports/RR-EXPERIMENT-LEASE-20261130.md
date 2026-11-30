@@ -100,11 +100,11 @@ lock and is not authoritative.
 
 | suite | count |
 |---|---|
-| `test_experiment_lease.py` | 20: schema negatives, issue/reissue/conflict, transitions/fencing/no-resurrection, audit survival/torn line, proof binding, quiescence live-lock/released/owner-proof/stale token, materialization failures, stale lock file, privacy |
+| `test_experiment_lease.py` | 21: schema negatives, issue/reissue/conflict, transitions/fencing/no-resurrection, audit survival/torn line, proof binding, quiescence live-lock/released/owner-proof/stale token, materialization failures, stale lock file, privacy |
 | `test_lease_integration.py` | 3: quarantine refused without proof / allowed with dead proof; recovery terminalizes only with proof; live owner and `--host-quiescent` refused |
 | `tools/test_verify_attempt_bundle.py` | 4 CLI receipts (including valid/invalid lease verification) |
 
-Full plugin: **414 passed, 15 subtests**. CI: **ALL GATES GREEN**. Rehearsal: **4/4**. Handoff,
+Full plugin: **415 passed, 15 subtests**. CI: **ALL GATES GREEN**. Rehearsal: **4/4**. Handoff,
 hygiene, and `git diff --check`: pass/clean.
 
 ## 8. Boundaries

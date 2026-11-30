@@ -322,3 +322,12 @@ class TestFaults:
         lock.write_bytes(b"")
         result = el.prove_quiescence(self.root, _intent(), host_owner_dead=_owner_proof())
         assert result.proved
+
+    def test_link_failure_removes_temp_and_audit(self, monkeypatch):
+        def boom(*args, **kwargs):
+            raise OSError("link")
+        monkeypatch.setattr(el.os, "link", boom)
+        result = self.issue()
+        assert result.outcome == "rejected" and result.reason == "io_error"
+        assert el.get_lease(self.root, RUN) is None
+        assert not list((Path(self.root) / "ctxvm-shadow" / "leases").glob("*.tmp"))
