@@ -1,7 +1,7 @@
 # MASTER PROMPT — Tools/plugin lane: collector attempt lifecycle wiring
 
-Status: **PROPOSED IMPLEMENTATION CARD — owner routing required before any implementation.**
-Date: 2026-11-30. Sponsor: continuation after experiment lease/quiescence implementation.
+Status: **ROUTED — Hermes lane, implementation authorized under card boundaries.**
+Date: 2026-11-30. Routed: 2026-11-30 Hermes lane. Sponsor: continuation after experiment lease/quiescence implementation.
 Authority:
 
 - `design/CTXVM-CAPTURE-ARCHITECTURE-20261129.md` §§2.3, 3.2, 3.3
