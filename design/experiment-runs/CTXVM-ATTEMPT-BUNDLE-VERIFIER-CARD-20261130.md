@@ -27,17 +27,22 @@ enforcement card remains separate.
 
 - Contracts §4.1 lists receipt `bundle_id`; addendum B.3 excludes it to avoid a circular digest. Use B.3.
 - Contracts §4.1 includes `admitted` as a receipt outcome; addendum B.3/C make terminal receipt outcomes
-  exactly `not_invoked`, `unbound`, `rejected`, `written`, with `admitted` a verifier-only state. Use B.3/C.
+  exactly `not_invoked`, `unbound`, `rejected`, `written`, with `admitted` only an accounting counter, not
+  a receipt outcome or verifier status. Use B.3/C.
 - Manifest core in B.6 is authoritative for `bundle_id`; member paths sort lexicographically by Unicode
   scalar order.
 
 ## 2. Bundle and member contracts
 
 Required written-bundle members: `trace.jsonl`, `coverage.json`, `shadow-delta.jsonl`,
-`route-proof.json`, `effective-config.json`, `receipt.json`, `manifest.json`. Collector bundles also
-carry `fixture-manifest.json` and frozen `fixtures/**`; `stdout.txt`/`stderr.txt` are optional private
-members. Every member is validated against the accepted schema in addenda B.3–B.7 and the existing
-shadow/coverage validators.
+`route-proof.json`, `effective-config.json`, `receipt.json`, `manifest.json`, `session-context.json`
+(exact `ctxvm-session-context/v1`), and `records/<record_id_hex>.json` (exact canonical D.1 envelopes for
+that attempt). Collector bundles also carry private `prompt.txt` (exact UTF-8 prompt bytes, no added LF),
+`fixture-manifest.json`, and frozen `fixtures/**`; `stdout.txt`/`stderr.txt` are optional private
+members. `manifest.json` is excluded from its own `members` list. Every member is validated against the
+accepted schema in addenda A/B.3–B.7 and the existing shadow/coverage validators. The verifier parses
+`session-context.json`, recomputes `session_context_hash`, and compares it with the manifest, route proof,
+bundled canonical records, and effective config; it never reads a mutable external session store.
 
 `manifest_core` has exactly `schema`, `created_at`, `attempt_id`, `receipt_id`, `session_context_hash`,
 `experiment`, `verifier_version`, `lease_id`, `generation`, and `members`; `manifest.json` adds
@@ -47,43 +52,66 @@ sorted lexicographically.
 
 Freeze protocol: create private staging on the destination filesystem → write and `fsync` every member →
 validate schemas, session purity, route/config/lease facts, and digests → write and `fsync` manifest core
-and final manifest → atomically rename staging to the final bundle path → `fsync` parent → only then mark
-`written` and advance counters. A pre-rename crash leaves non-terminal staging; a post-rename crash is
-recovered by scanning final manifests idempotently.
+and final manifest → **no-replace** atomic rename of staging to a final path that does not yet exist (or an
+equivalent lock-plus-existence protocol; a plain overwriting rename is forbidden) → `fsync` parent → only
+then mark `written` and advance counters. An existing final bundle is compared by `bundle_id` and member
+digests, never replaced; a difference is `bundle_conflict`. A pre-rename crash leaves non-terminal staging;
+a post-rename crash is recovered by scanning final manifests idempotently.
 
 ## 3. Verifier API and CLI
 
 Public API: `verify_bundle_internal(path)`, `verify_bundle_record_set(bundle_path, store_root)`,
-`verify_bundle(path, store_root)`, `record_admission(result)`, and `verify_receipt_timing(receipt)`.
+`verify_bundle(path, store_root)`, `verify_receipt(path, store_root)`, `read_receipt(store_root, attempt_id)`,
+`verify_receipt_timing(receipt)`, `reconcile_run(store_root, run_id=None)`, and `record_admission(result)`.
+`verify_receipt()` covers every terminal outcome, including non-written attempts that have no bundle; its
+result is `ctxvm-receipt-verification/v1` with exactly `schema`, `receipt_id`, `attempt_id`, `bundle_id`,
+`outcome`, `status` (`valid`/`invalid`/`incomplete`), `errors`, `warnings`, and `checked_at`. Its exit
+codes are `0` valid, `1` invalid/conflict, `2` usage/I/O, `3` incomplete/temp recovery required.
 
 CLI:
 
 ```sh
 python3 tools/verify-attempt-bundle.py BUNDLE_DIR [--store-root ROOT] [--json]
+python3 tools/verify-attempt-bundle.py --receipt RECEIPT_PATH --store-root ROOT [--json]
 python3 tools/verify-attempt-bundle.py --recover --store-root ROOT [--json]
-python3 tools/verify-attempt-bundle.py --quarantine-temp --store-root ROOT [--json]
+python3 tools/verify-attempt-bundle.py --quarantine-temp TEMP_PATH \
+  --store-root STORE_ROOT --reason REASON [--host-quiescent] [--json]
 ```
 
-`--store-root` is an explicit canonical absolute path when full verification/recovery is requested; it
-is never inferred from `BUNDLE_DIR`. Without recover/quarantine flags, `--json` writes only
-`ctxvm-bundle-verification/v1` to stdout; human diagnostics go to stderr. Exit codes: `0` pass/admissible,
-`1` fail, `2` usage/I/O short-circuit with no admission/counter change, `3` incomplete/recovery required.
+`--store-root` is an explicit canonical absolute path for full verification, receipt verification, recovery,
+and quarantine; it is never inferred from `BUNDLE_DIR`. `REASON` is exactly `operator_resolved`,
+`invalid_temp`, `orphan_temp`, or `conflict_temp`. `TEMP_PATH` must resolve inside the store, match an
+allowed temp pattern containing `attempt_id`, and contain no symlink. `--host-quiescent` is forbidden when
+a matching intent exists. Quarantine uses `.publish.lock` then `quarantine/.lock` (pre-intent), or attempt
+lock then `quarantine/.lock` (existing intent), with no-replace pending/final marker publication;
+a held lock returns `live_attempt` and moves nothing. `--quarantine-temp --json` emits
+`ctxvm-quarantine-result/v1` with exactly `schema`, `artifact_id`, `status` (`quarantined`/`failed`),
+`quarantined_at`, `errors`, and `warnings`; exit `0`/`1`/`2`. `--recover --json` emits
+`ctxvm-recovery-result/v1` with exactly the fields in addendum §0.6.
+
+Without recover/quarantine flags, `--json` writes only `ctxvm-bundle-verification/v1` (or receipt
+verification for `--receipt`) to stdout; human diagnostics go to stderr. Bundle exit codes: `0`
+pass/admissible, `1` fail, `2` usage/I/O short-circuit with no admission/counter change, `3`
+incomplete/recovery required.
 
 Verifier result and admission records use the exact schemas in addenda D.5/C. Checks are sorted and unique
-by `id`; errors/warnings are deduplicated by exact `(code, path, message)` and sorted by byte order.
-Messages are generated only from finite templates plus validated reason codes; no raw refs, bodies,
-arguments, prompts, paths, or session content.
+by `id`. Errors and warnings are deduplicated by exact `(code, path, message)` and sorted by `code`, then
+`path` with `null` before all strings, then `message`; strings use UTF-8 byte order. Messages are generated
+only from finite templates plus validated reason codes; no raw refs, bodies, arguments, prompts, paths, or
+session content.
 
 Status precedence is total: usage/I/O ⇒ exit 2; internal bundle invalid ⇒ fail/exit 1; internal bundle
 valid but link or receipt-store copy missing ⇒ incomplete/exit 3 with no admission; mismatch/conflict ⇒
 fail/exit 1; otherwise pass/exit 0. A skipped mandatory check is a failure.
 
-Mandatory internal checks: manifest schema/digest, required members, member digests, trace schema, Rust
-replay, coverage, shadow schema, session purity, schema-valid SessionContext binding, canonical records
-(D.1 schema, record-id preimages, attempt/session binding, inner rows), route exactness and fallback
-proof, effective-config hash, lease proof shape/binding, receipt schema/core/timing/digest, and counts
-against bundled `records/**`. Full verification adds intent, attempt-bundle link, receipt-store copy,
-and exact equality between bundled `records/**` and the canonical store records for the attempt.
+Mandatory internal checks use the D.5 ids exactly: `manifest_schema`, `bundle_digest`,
+`required_members`, `member_digests`, `trace_schema`, `replay`, `coverage`, `shadow_schema`,
+`session_purity`, `session_context`, `canonical_records`, `route`, `fallback`, `config`, `lease`,
+`receipt`, `fixture`, and `prompt`. (`manifest_digest` is a D.5 error code, not a check id.) Full
+verification adds the D.5 ids `attempt_intent`, `bundle_link`, and `receipt_store`, plus exact equality
+between bundled `records/**` and the canonical store records for the attempt. A bundle whose pinned
+`verifier_version` differs from the verifier is `unsupported_version` and fails. For non-experiment
+bundles `lease` is an explicit skip; a skipped mandatory check is otherwise a failure.
 
 `verify_bundle_record_set()` is pure; missing, extra, or mismatched records yield
 `canonical_record_mismatch` and block recovery publication before any link or receipt copy is created.
@@ -99,6 +127,12 @@ Publication is create-if-absent: private 0600 temp → fsync → `os.link()` fin
 directory. `EEXIST` compares bytes/core; identical preserves the first `verified_at`, any conflict is
 rejected. `attemptsAdmitted` counts distinct `attempt_id` values with exactly one linked bundle and one
 durable passing admission; duplicate results never increment it.
+
+`reconcile_run(store_root, run_id=None)` is pure and returns `ctxvm-run-reconciliation/v1` with exactly
+the fields and id-array rules in addendum §0.4. Counters come only from durable intents, receipts, links,
+canonical records, bundles, and admissions, never from `selection.jsonl` or live sidecars. Any intent
+without a terminal receipt, receipt/bundle without a matching intent, multiple bundles, or store mismatch
+is an error that blocks aggregate publication.
 
 For non-experiment bundles `lease_proof=null` is valid and lease checks are explicitly skipped. For
 experiment bundles a non-null, active-at-capture proof is mandatory; missing, stale, mismatched, or
@@ -133,7 +167,18 @@ intents, receipts, links, bundles, or admissions and never deletes unresolved ev
     equality, and no admission for incomplete results;
 11. private/public canaries proving raw `logical_ref`, session content, paths, prompts, and bodies never
     enter stdout JSON, verifier diagnostics, admission records, or public projections;
-12. mutating global `selection.jsonl` after freeze cannot change bundle bytes, receipt, or admission.
+12. mutating global `selection.jsonl` after freeze cannot change bundle bytes, receipt, or admission;
+13. `--quarantine-temp` with every allowed reason, live-attempt rejection, missing-intent orphan path,
+    pending/final marker idempotence, conflict/unresolved/meta marker protocols, and the exact
+    `ctxvm-quarantine-result/v1` JSON/exit-code shape;
+14. collector bundle `fixture` and `prompt` checks: safe path negatives, fixture digest/byte mismatch,
+    exact prompt bytes and `prompt_sha256`, and public fixture projection hashes only;
+15. receipt verifier for all four outcomes, including non-written no-bundle paths, outcome invariants,
+    `verify_receipt_timing()`, intent binding, and `ctxvm-receipt-verification/v1`;
+16. legacy mapping vectors for historical rows with and without exact `attempt_id`/SessionContext/PageKey,
+    proving no token/stem/history reconstruction and excluding unpromotable rows from canonical counts;
+17. final-log-line canaries proving no raw ref, body, argument, prompt, path, session id, or PageKey
+    document reaches any emitted final log line.
 
 ## 7. Verification
 
