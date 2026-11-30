@@ -59,3 +59,26 @@ def test_quarantine_and_recovery_cli(tmp_path):
     proc = _run("--recover", "--store-root", tmp_path, "--json")
     assert proc.returncode in (0, 3)
     assert json.loads(proc.stdout)["schema"] == ab.RECOVERY_RESULT_SCHEMA
+
+
+def test_lease_verification_cli(tmp_path):
+    import experiment_lease as el
+    lease = el.build_lease(run_id="sha256:" + "1" * 32, profile_id="w8-shadow",
+                           owner_instance_id="sha256:" + "2" * 32, fencing_token=1,
+                           issued_at="2026-11-30T00:00:00.000Z",
+                           expires_at="2026-11-30T01:00:00.000Z")
+    proof = el.build_lease_proof(lease, host_build="git:" + "a" * 40,
+                                 verified_at="2026-11-30T00:00:00.000Z")
+    lease_path = tmp_path / "lease.json"
+    proof_path = tmp_path / "proof.json"
+    lease_path.write_text(json.dumps(lease), encoding="utf-8")
+    proof_path.write_text(json.dumps(proof), encoding="utf-8")
+    proc = _run("--verify-lease", lease_path, "--lease-proof", proof_path, "--json")
+    assert proc.returncode == 0
+    assert json.loads(proc.stdout)["status"] == "valid"
+    proof["fencing_token"] = 2
+    proof_path.write_text(json.dumps(proof), encoding="utf-8")
+    proc = _run("--verify-lease", lease_path, "--lease-proof", proof_path, "--json")
+    assert proc.returncode == 1
+    assert json.loads(proc.stdout)["status"] == "invalid"
+    assert _run("--verify-lease", lease_path, "--json").returncode == 2

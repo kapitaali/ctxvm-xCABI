@@ -96,7 +96,7 @@ from uc3_planner import UC3Planner
 
 # Bumped whenever the adapter's wire behaviour changes. Written into every
 # .meta.json so a stale in-process copy is identifiable from its output alone.
-PLUGIN_VERSION = "0.13.50"
+PLUGIN_VERSION = "0.13.51"
 
 
 def _context_engine_module():

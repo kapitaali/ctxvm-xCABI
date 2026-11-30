@@ -22,10 +22,12 @@ from typing import Any, Callable, Dict, Mapping, Optional, Sequence
 
 try:  # package import first: share registries with the adapter
     from live import canonical_store as _cs
+    from live import experiment_lease as _lease
     from live import session_context as _sc
     from live.shadow_schema import SCHEMA as SHADOW_SCHEMA, validate_record as validate_shadow
 except ImportError:  # flat fallback
     import canonical_store as _cs  # type: ignore[no-redef]
+    import experiment_lease as _lease  # type: ignore[no-redef]
     import session_context as _sc  # type: ignore[no-redef]
     from shadow_schema import SCHEMA as SHADOW_SCHEMA  # type: ignore[no-redef]
     from shadow_schema import validate_record as validate_shadow  # type: ignore[no-redef]
@@ -1646,7 +1648,8 @@ def _quarantine_error(reason: str, path: Optional[str] = None) -> Dict[str, Any]
 
 
 def quarantine_temp(store_root: Any, temp_path: Any, reason: str,
-                    *, host_quiescent: bool = False) -> Dict[str, Any]:
+                    *, host_quiescent: bool = False,
+                    owner_dead: Any = None) -> Dict[str, Any]:
     """Explicitly quarantine one temp artifact without deleting evidence."""
     root = Path(store_root).resolve()
     try:
@@ -1695,6 +1698,7 @@ def quarantine_temp(store_root: Any, temp_path: Any, reason: str,
             "errors": _sort_entries([_quarantine_error(code, str(rel))]), "warnings": [],
         }
 
+    intent_lock = None
     if has_intent:
         if host_quiescent:
             return fail("live_attempt")  # forbidden when matching intent exists
@@ -1703,10 +1707,19 @@ def quarantine_temp(store_root: Any, temp_path: Any, reason: str,
         if lfd is None:
             return fail("live_attempt")
         try:
-            # owner/lease quiescence proof is environment-specific; without a proof channel, fail closed.
-            return fail("live_attempt")
-        finally:
+            intent = _read_json(intent_path, reason="intent_schema")
+            proof = _lease.check_quiescence(root, intent, host_owner_dead=owner_dead)
+        except BundleError:
             _unlock_fd(lfd)
+            return fail("intent_schema")
+        except OSError:
+            _unlock_fd(lfd)
+            return fail("quarantine_io")
+        if not proof.proved:
+            _unlock_fd(lfd)
+            code = proof.reason if proof.reason in _ERROR_CODES else "live_attempt"
+            return fail(code)
+        intent_lock = lfd  # hold through the quarantine mutation
 
     # No matching intent
     if not host_quiescent:
@@ -1757,6 +1770,7 @@ def quarantine_temp(store_root: Any, temp_path: Any, reason: str,
             _unlock_fd(qfd)
     finally:
         _unlock_fd(pfd)
+        _unlock_fd(intent_lock)
     return {
         "schema": QUARANTINE_RESULT_SCHEMA, "artifact_id": artifact_id,
         "status": "quarantined", "quarantined_at": _now(), "errors": [], "warnings": [],
@@ -1802,6 +1816,16 @@ def _terminal_receipt(intent: Mapping[str, Any], store_root: Path) -> Dict[str, 
     return dict(core, receipt_id=_digest(core))
 
 
+def _owner_proof_for(proofs: Optional[Mapping[str, Any]], intent: Mapping[str, Any]):
+    if not proofs:
+        return None
+    attempt_id = intent.get("attempt_id")
+    owner_id = intent.get("owner_instance_id")
+    by_attempt = proofs.get(attempt_id) if isinstance(attempt_id, str) else None
+    by_owner = proofs.get(owner_id) if isinstance(owner_id, str) else None
+    return by_attempt or by_owner
+
+
 def _try_lock_nb(path: Path):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd = os.open(str(path), os.O_CREAT | os.O_RDWR, 0o600)
@@ -1822,7 +1846,8 @@ def _unlock_fd(fd) -> None:
         os.close(fd)
 
 
-def recover_store(store_root: Any, *, checkers: Optional[Mapping[str, Checker]] = None) -> Dict[str, Any]:
+def recover_store(store_root: Any, *, checkers: Optional[Mapping[str, Checker]] = None,
+                  owner_dead_proofs: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     """Explicit idempotent recovery with deterministic result; unresolved evidence stays incomplete."""
     root = Path(store_root).resolve()
     if not root.is_dir():
@@ -1883,6 +1908,20 @@ def recover_store(store_root: Any, *, checkers: Optional[Mapping[str, Checker]] 
                 errors.append(_error("live_attempt", str(temp.relative_to(base)), "temp_promoted"))
                 continue
             try:
+                try:
+                    intent_value = _read_json(intent_path, reason="intent_schema")
+                    proof = _lease.check_quiescence(
+                        root, intent_value,
+                        host_owner_dead=_owner_proof_for(owner_dead_proofs, intent_value))
+                    if not proof.proved:
+                        errors.append(_error(
+                            proof.reason if proof.reason in _ERROR_CODES else "live_attempt",
+                            str(temp.relative_to(base)), "temp_promoted"))
+                        continue
+                except BundleError:
+                    errors.append(_error("intent_schema", str(temp.relative_to(base)),
+                                         "temp_promoted"))
+                    continue
                 try:
                     os.link(str(temp), str(final))
                     _fsync_dir(final.parent)
@@ -2045,6 +2084,14 @@ def recover_store(store_root: Any, *, checkers: Optional[Mapping[str, Checker]] 
                 continue
             try:
                 intent = _read_json(ipath, reason="intent_schema")
+                proof = _lease.check_quiescence(
+                    root, intent,
+                    host_owner_dead=_owner_proof_for(owner_dead_proofs, intent))
+                if not proof.proved:
+                    errors.append(_error(
+                        proof.reason if proof.reason in _ERROR_CODES else "live_attempt",
+                        str(ipath.relative_to(base)), "intent_terminalized"))
+                    continue
                 rec = _terminal_receipt(intent, root)
                 receipts_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
                 t = receipts_dir / f".receipt-{ah}-{secrets.token_hex(8)}.tmp"

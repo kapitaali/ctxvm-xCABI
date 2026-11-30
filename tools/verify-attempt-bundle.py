@@ -18,6 +18,7 @@ for _path in (str(_PKG), str(_PKG / "src"), str(_PKG / "live")):
         sys.path.insert(0, _path)
 
 import attempt_bundle as ab  # noqa: E402
+import experiment_lease as el  # noqa: E402
 
 
 def _emit(value: dict, as_json: bool) -> None:
@@ -41,23 +42,61 @@ def main(argv=None) -> int:
     parser.add_argument("--quarantine-temp", help="temp artifact path to quarantine")
     parser.add_argument("--reason", help="quarantine reason enum")
     parser.add_argument("--host-quiescent", action="store_true")
+    parser.add_argument("--owner-proof", help="ctxvm-owner-proof/v1 JSON file for quarantine/recovery")
+    parser.add_argument("--verify-lease", help="lease JSON file for proof verification")
+    parser.add_argument("--lease-proof", help="route-proof lease_proof JSON file")
+    parser.add_argument("--manifest", help="optional manifest JSON for lease binding")
+    parser.add_argument("--session-context", help="optional SessionContext JSON for binding")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
 
     try:
+        if args.verify_lease:
+            if not args.lease_proof:
+                raise ab.BundleError("usage")
+            try:
+                lease = json.loads(Path(args.verify_lease).read_text(encoding="utf-8"))
+                proof = json.loads(Path(args.lease_proof).read_text(encoding="utf-8"))
+                manifest = (json.loads(Path(args.manifest).read_text(encoding="utf-8"))
+                            if args.manifest else None)
+                context = (json.loads(Path(args.session_context).read_text(encoding="utf-8"))
+                           if args.session_context else None)
+            except (OSError, ValueError):
+                raise ab.BundleError("usage") from None
+            valid = el.verify_lease_proof(proof, lease, context, manifest)
+            result = {"schema": "ctxvm-lease-verification/v1",
+                      "status": "valid" if valid else "invalid",
+                      "reason": "ok" if valid else "lease_proof_mismatch"}
+            _emit(result, args.json)
+            if not valid:
+                print("lease_proof_mismatch: lease_verification", file=sys.stderr)
+            return 0 if valid else 1
         if args.recover:
             if not args.store_root:
                 raise ab.BundleError("usage")
-            result = ab.recover_store(args.store_root)
+            owner_proofs = None
+            if args.owner_proof:
+                try:
+                    proof = json.loads(Path(args.owner_proof).read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    raise ab.BundleError("usage") from None
+                owner_proofs = {proof.get("owner_instance_id"): proof}
+            result = ab.recover_store(args.store_root, owner_dead_proofs=owner_proofs)
             _emit(result, args.json)
             _diagnostics(result)
             return {"complete": 0, "incomplete": 3, "failed": 1}[result["status"]]
         if args.quarantine_temp:
             if not args.store_root or not args.reason:
                 raise ab.BundleError("usage")
+            owner_dead = None
+            if args.owner_proof:
+                try:
+                    owner_dead = json.loads(Path(args.owner_proof).read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    raise ab.BundleError("usage") from None
             result = ab.quarantine_temp(
                 args.store_root, args.quarantine_temp, args.reason,
-                host_quiescent=args.host_quiescent)
+                host_quiescent=args.host_quiescent, owner_dead=owner_dead)
             _emit(result, args.json)
             _diagnostics(result)
             return {"quarantined": 0, "failed": 1}.get(result.get("status"), 1)
