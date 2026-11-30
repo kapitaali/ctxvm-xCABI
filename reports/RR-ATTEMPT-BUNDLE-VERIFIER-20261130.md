@@ -97,3 +97,20 @@ pass. Fixture/prompt checks remain explicit non-failure skips when no fixture-ma
 
 Verification after fix2: 17 targeted tests pass; full Hermes plugin 383 passed, 7 skipped, 15 subtests.
 No live-path wiring, sync, restart, live call, corpus growth, publication, or push.
+
+## 8. Re-review2 fix pass (2026-11-30)
+
+Independent re-review2 on dbde226 returned BLOCKED. Fix3 addressed cited blockers: `verify_receipt`
+marks missing-link + multiple-bundle as invalid `bundle_conflict` and performs canonical-record count
+reconciliation; internal verification fails on extra on-disk members; fixture checks verify declared
+fixture file presence/digest/bytes and freeze preflight enforces them; `quarantine_temp` enforces allowed
+temp patterns, holds `.attempt-*.tmp` publish lock through marker durability, uses NB quarantine lock,
+and publishes markers with spec temp names/no-replace link+unlink; recovery reports FileExistsError
+conflicts and validates temp non-written receipt count reconciliation.
+
+Remaining conservative gaps: no owner/lease quiescence proof channel (matching-intent quarantine/recovery
+terminalization fail closed or proceed with lock only where allowed); recovery is not full D.6; absent
+fixture-manifest/prompt remain explicit non-failure skips for non-collector bundles.
+
+Verification after fix3: 17 targeted tests pass; full Hermes plugin 383 passed, 7 skipped, 15 subtests.
+No live-path wiring, sync, restart, live call, corpus growth, publication, or push.

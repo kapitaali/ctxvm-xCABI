@@ -650,6 +650,17 @@ def verify_bundle_internal(path: Any, *, checkers: Optional[Mapping[str, Checker
         except OSError:
             digest_ok = False
             errors.append(_error("member_missing", name, "member_digests"))
+    # detect extra on-disk members
+    manifest_paths = {item["path"] for item in manifest["members"]}
+    for pth in sorted(bundle.rglob("*")):
+        if not pth.is_file():
+            continue
+        rel = pth.relative_to(bundle).as_posix()
+        if rel == "manifest.json":
+            continue
+        if rel not in manifest_paths:
+            digest_ok = False
+            errors.append(_error("member_digest", rel, "member_digests"))
     checks.append(_check("member_digests", digest_ok, "member_digest"))
 
     # External/oracular mandatory checks: injected, fail closed.
@@ -834,7 +845,14 @@ def verify_bundle_internal(path: Any, *, checkers: Optional[Mapping[str, Checker
             fixture = validate_fixture_manifest(json.loads(members["fixture-manifest.json"].decode("utf-8")))
             prompt = members.get("prompt.txt", b"")
             prompt_ok = hashlib.sha256(prompt).hexdigest() == _hex(fixture["prompt_sha256"])
-            checks.append(_check("fixture", True, "fixture_schema", mandatory=True))
+            fixture_ok = True
+            for item in fixture.get("files", []):
+                rel = "fixtures/" + item["path"]
+                rawf = members.get(rel)
+                if rawf is None or hashlib.sha256(rawf).hexdigest() != item["sha256"] or len(rawf) != item["bytes"]:
+                    fixture_ok = False
+                    errors.append(_error("fixture_digest", rel, "fixture"))
+            checks.append(_check("fixture", fixture_ok, "fixture_digest", mandatory=True))
             checks.append(_check("prompt", prompt_ok, "prompt_hash", mandatory=True))
             if not prompt_ok:
                 errors.append(_error("prompt_hash", "prompt.txt", "prompt"))
@@ -947,6 +965,11 @@ def freeze_bundle(*, store_root: Any, attempt_id: Any, receipt: Any,
             prompt = prepared.get("prompt.txt", b"")
             if hashlib.sha256(prompt).hexdigest() != _hex(fixture["prompt_sha256"]):
                 raise BundleError("prompt_hash")
+            for item in fixture.get("files", []):
+                rel = "fixtures/" + item["path"]
+                rawf = prepared.get(rel)
+                if rawf is None or hashlib.sha256(rawf).hexdigest() != item["sha256"] or len(rawf) != item["bytes"]:
+                    raise BundleError("fixture_digest")
         except BundleError:
             raise
         except Exception:
@@ -1191,14 +1214,25 @@ def verify_receipt(path: Any, store_root: Any, *,
         except BundleError as exc:
             errors.append(_error(exc.reason, f"attempts/{attempt_hex}.json", "attempt_intent"))
 
+    # canonical-record count reconciliation (mandatory)
+    try:
+        store_records = _store_record_map(root, attempt_id)
+        if receipt["counts"]["records_written"] != len(store_records):
+            errors.append(_error("canonical_record_mismatch", "records", "receipt"))
+    except BundleError as exc:
+        errors.append(_error(exc.reason, "records", "receipt"))
+
     if outcome == "written":
         link_path = root / "ctxvm-shadow" / "attempt-bundles" / f"{attempt_hex}.json"
         store_receipt_path = root / "ctxvm-shadow" / "receipts" / f"{attempt_hex}.json"
         bundle_dirs = _bundle_dirs_for_attempt(root, attempt_hex)
         link = None
         if not link_path.is_file():
-            incomplete = True
-            errors.append(_error("bundle_link_missing", f"attempt-bundles/{attempt_hex}.json", "bundle_link"))
+            if len(bundle_dirs) > 1:
+                errors.append(_error("bundle_conflict", f"bundles/{attempt_hex}", "bundle_link"))
+            else:
+                incomplete = True
+                errors.append(_error("bundle_link_missing", f"attempt-bundles/{attempt_hex}.json", "bundle_link"))
         else:
             try:
                 link = _read_json(link_path, reason="bundle_link_schema")
@@ -1579,11 +1613,11 @@ def reconcile_run(store_root: Any, run_id: Optional[str] = None) -> Dict[str, An
     return dict(core, reconciliation_id=reconciliation_id, checked_at=_now())
 
 
-def _publish_marker(directory: Path, name: str, marker: Mapping[str, Any]) -> None:
+def _publish_marker(directory: Path, name: str, marker: Mapping[str, Any], *, temp_prefix: str) -> None:
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     final = directory / name
     nonce = secrets.token_hex(8)
-    temp = directory / f".{Path(name).stem}-{nonce}.tmp"
+    temp = directory / f".{temp_prefix}-{nonce}.tmp"
     fd = os.open(str(temp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         os.fchmod(fd, 0o600)
@@ -1593,6 +1627,8 @@ def _publish_marker(directory: Path, name: str, marker: Mapping[str, Any]) -> No
         os.close(fd)
     try:
         os.link(str(temp), str(final))
+        temp.unlink(missing_ok=True)
+        _fsync_dir(directory)
     except FileExistsError:
         temp.unlink(missing_ok=True)
         try:
@@ -1601,9 +1637,7 @@ def _publish_marker(directory: Path, name: str, marker: Mapping[str, Any]) -> No
             raise BundleError("quarantine_conflict") from exc
         if existing != dict(marker):
             raise BundleError("quarantine_conflict")
-        return
-    temp.unlink(missing_ok=True)
-    _fsync_dir(directory)
+        _fsync_dir(directory)
 
 
 def _quarantine_error(reason: str, path: Optional[str] = None) -> Dict[str, Any]:
@@ -1629,9 +1663,22 @@ def quarantine_temp(store_root: Any, temp_path: Any, reason: str,
         raise BundleError("quarantine_path")
     if not source.is_file() or source.is_symlink() or not any(part == "ctxvm-shadow" for part in rel.parts):
         raise BundleError("quarantine_path")
-    m = re.search(r"([0-9a-f]{64})", source.name)
-    if not m:
+    name = source.name
+    allowed = (
+        re.fullmatch(r"\.attempt-[0-9a-f]{64}-[0-9a-f]{16}\.tmp", name) or
+        re.fullmatch(r"\.receipt-[0-9a-f]{64}-[0-9a-f]{16}\.tmp", name) or
+        re.fullmatch(r"\.attempt-bundle-[0-9a-f]{64}-[0-9a-f]{16}\.tmp", name) or
+        re.fullmatch(r"\.record-[0-9a-f]{64}-[0-9a-f]{64}-[0-9a-f]{16}\.tmp", name) or
+        re.fullmatch(r"\.admission-[0-9a-f]{64}-[0-9a-f]{64}-[0-9a-f]{16}\.tmp", name) or
+        re.fullmatch(r"\.pending-[0-9a-f]{64}-[0-9a-f]{16}\.tmp", name) or
+        re.fullmatch(r"\.marker-[0-9a-f]{64}-[0-9a-f]{16}\.tmp", name) or
+        re.fullmatch(r"\.conflict-[0-9a-f]{64}-[0-9a-f]{64}-[0-9a-f]{16}\.tmp", name) or
+        re.fullmatch(r"\.unresolved-[0-9a-f]{64}-[0-9a-f]{16}\.tmp", name) or
+        re.fullmatch(r"\.meta-[0-9a-f]{64}-[0-9a-f]{16}\.tmp", name)
+    )
+    if not allowed:
         raise BundleError("quarantine_path")
+    m = re.search(r"([0-9a-f]{64})", name)
     attempt_hex = m.group(1)
     artifact_id = _digest(str(rel))
     artifact_hex = _hex(artifact_id)
@@ -1666,39 +1713,50 @@ def quarantine_temp(store_root: Any, temp_path: Any, reason: str,
         # only orphan_temp may proceed without quiescence in limited cases; be conservative.
         if reason != "orphan_temp":
             return fail("quarantine_conflict")
+    pfd = None
     if is_attempt_temp:
         plock = root / "ctxvm-shadow" / "attempts" / ".publish.lock"
         pfd = _try_lock_nb(plock)
         if pfd is None:
             return fail("live_attempt")
-        _unlock_fd(pfd)
-
-    qfd = _try_lock_nb(quarantine / ".lock")
-    if qfd is None:
-        return fail("quarantine_conflict")
     try:
-        pending = {"schema": "ctxvm-quarantine-pending/v1", "artifact_id": artifact_id,
-                   "target_name_hash": _digest(source.name), "reason": reason,
-                   "quarantined_at": _now(), "operator_id_hash": _digest("ctxvm-recovery/v1")}
-        _publish_marker(quarantine, f"{artifact_hex}.pending.json", pending)
-        target_dir = quarantine / artifact_hex
-        target_dir.mkdir(mode=0o700, exist_ok=True)
-        target = target_dir / source.name
-        if target.exists():
+        qfd = _try_lock_nb(quarantine / ".lock")
+        if qfd is None:
             return fail("quarantine_conflict")
         try:
-            os.rename(str(source), str(target))
-        except OSError:
-            return fail("quarantine_io")
-        marker = {"schema": "ctxvm-quarantine-marker/v1", "artifact_id": artifact_id,
-                  "original_name_hash": _digest(source.name), "reason": reason,
-                  "quarantined_at": pending["quarantined_at"],
-                  "operator_id_hash": pending["operator_id_hash"]}
-        _publish_marker(quarantine, f"{artifact_hex}.json", marker)
-        _fsync_dir(target_dir)
-        _fsync_dir(quarantine)
+            pending = {"schema": "ctxvm-quarantine-pending/v1", "artifact_id": artifact_id,
+                       "target_name_hash": _digest(source.name), "reason": reason,
+                       "quarantined_at": _now(), "operator_id_hash": _digest("ctxvm-recovery/v1")}
+            _publish_marker(quarantine, f"{artifact_hex}.pending.json", pending, temp_prefix=f"pending-{artifact_hex}")
+            target_dir = quarantine / artifact_hex
+            target_dir.mkdir(mode=0o700, exist_ok=True)
+            target = target_dir / source.name
+            if target.exists():
+                return fail("quarantine_conflict")
+            try:
+                fd_src = os.open(str(source), os.O_RDONLY)
+                try:
+                    os.fsync(fd_src)
+                finally:
+                    os.close(fd_src)
+            except OSError:
+                pass
+            try:
+                os.link(str(source), str(target))
+                os.unlink(str(source))
+            except OSError:
+                return fail("quarantine_io")
+            _fsync_dir(target_dir)
+            marker = {"schema": "ctxvm-quarantine-marker/v1", "artifact_id": artifact_id,
+                      "original_name_hash": _digest(source.name), "reason": reason,
+                      "quarantined_at": pending["quarantined_at"],
+                      "operator_id_hash": pending["operator_id_hash"]}
+            _publish_marker(quarantine, f"{artifact_hex}.json", marker, temp_prefix=f"marker-{artifact_hex}")
+            _fsync_dir(quarantine)
+        finally:
+            _unlock_fd(qfd)
     finally:
-        _unlock_fd(qfd)
+        _unlock_fd(pfd)
     return {
         "schema": QUARANTINE_RESULT_SCHEMA, "artifact_id": artifact_id,
         "status": "quarantined", "quarantined_at": _now(), "errors": [], "warnings": [],
@@ -1797,6 +1855,19 @@ def recover_store(store_root: Any, *, checkers: Optional[Mapping[str, Checker]] 
             if receipt.get("attempt_id") != "sha256:" + attempt_hex or receipt.get("outcome") == "written":
                 errors.append(_error("unresolved_temp", str(temp.relative_to(base)), "temp_promoted"))
                 continue
+            # D.6 step 6 validation: intent, timing, outcome invariants, canonical-record count reconciliation
+            intent_path = base / "attempts" / f"{attempt_hex}.json"
+            if not intent_path.is_file():
+                errors.append(_error("intent_missing", str(temp.relative_to(base)), "temp_promoted"))
+                continue
+            try:
+                store_records = _store_record_map(root, "sha256:" + attempt_hex)
+                if receipt["counts"]["records_written"] != len(store_records):
+                    errors.append(_error("receipt_mismatch", str(temp.relative_to(base)), "temp_promoted"))
+                    continue
+            except BundleError as exc:
+                errors.append(_error(exc.reason, str(temp.relative_to(base)), "temp_promoted"))
+                continue
             if final.exists():
                 try:
                     if final.read_bytes() == _stored(receipt):
@@ -1806,10 +1877,6 @@ def recover_store(store_root: Any, *, checkers: Optional[Mapping[str, Checker]] 
                         errors.append(_error("receipt_conflict", str(temp.relative_to(base)), "temp_promoted"))
                 except OSError:
                     errors.append(_error("io_error", str(temp.relative_to(base)), "temp_promoted"))
-                continue
-            intent_path = base / "attempts" / f"{attempt_hex}.json"
-            if not intent_path.is_file():
-                errors.append(_error("intent_missing", str(temp.relative_to(base)), "temp_promoted"))
                 continue
             lock = _try_lock_nb(base / "attempts" / f"{attempt_hex}.lock")
             if lock is None:
@@ -1885,7 +1952,11 @@ def recover_store(store_root: Any, *, checkers: Optional[Mapping[str, Checker]] 
                         _fsync_dir(receipts_dir)
                         add_action("receipt_published", receipt_obj["receipt_id"])
                     except FileExistsError:
-                        pass
+                        try:
+                            if receipt_path.read_bytes() != _stored(receipt_obj):
+                                errors.append(_error("receipt_conflict", str(receipt_path.relative_to(base)), "receipt_published"))
+                        except OSError:
+                            errors.append(_error("io_error", str(receipt_path.relative_to(base)), "receipt_published"))
                     t.unlink(missing_ok=True)
                 link_path = base / "attempt-bundles" / f"{ah}.json"
                 if not link_path.exists() and len(bundle_dirs) == 1:
@@ -1911,7 +1982,11 @@ def recover_store(store_root: Any, *, checkers: Optional[Mapping[str, Checker]] 
                         _fsync_dir(ldir)
                         add_action("bundle_linked", link["link_id"])
                     except FileExistsError:
-                        pass
+                        try:
+                            if link_path.read_bytes() != _stored(link):
+                                errors.append(_error("bundle_link_mismatch", str(link_path.relative_to(base)), "bundle_linked"))
+                        except OSError:
+                            errors.append(_error("io_error", str(link_path.relative_to(base)), "bundle_linked"))
                     t.unlink(missing_ok=True)
 
     # Terminalize intents lacking receipts, only with lock.
