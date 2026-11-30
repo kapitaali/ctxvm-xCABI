@@ -1,0 +1,65 @@
+# RR-ATTEMPT-BUNDLE-VERIFIER-20261130 — AttemptBundle/verifier implementation
+
+Implementation lane for `design/experiment-runs/CTXVM-ATTEMPT-BUNDLE-VERIFIER-CARD-20261130.md` (card SHA
+`810e3967…037f1aa`). Plugin **0.13.50**; host **H6** unchanged. No live model call, installed-copy sync,
+gateway restart, profile/config change, corpus growth, publication, or push. Installed plugin remains
+**0.13.37**.
+
+## 1. Landed
+
+- `packages/hermes/live/attempt_bundle.py`: exact receipt/manifest/route-proof/effective-config/
+  fixture-manifest validators; D.2 bundle-id preimage; canonical stored bytes with one LF; atomic
+  no-replace freeze; internal, record-set, and full verification; receipt verification; admission
+  publication; run reconciliation; quarantine and recovery result contracts.
+- `tools/verify-attempt-bundle.py`: JSON-only stdout for bundle, receipt, recover, and quarantine modes;
+  finite stderr diagnostics; exact exit-code mapping (`0/1/2/3`).
+- `packages/hermes/test/test_attempt_bundle.py` (11 tests) and
+  `tools/test_verify_attempt_bundle.py` (3 tests).
+
+## 2. Authority application
+
+- Receipt excludes `bundle_id`; `admitted` is an accounting counter, not a receipt outcome or verifier
+  status; manifest core follows B.6.
+- Every private bundle includes `session-context.json` and `records/<record_id>.json`; collector bundles
+  include exact `prompt.txt` and private fixtures; `manifest.json` is excluded from its own members.
+- Finalization uses a `.publish.lock` plus existence preflight and no overwriting rename; an existing
+  final bundle is compared by bundle id and member digests.
+- Check ids are exactly the D.5 set, including `bundle_digest`, `fixture`, `prompt`, and the
+  full-verification ids `attempt_intent`, `bundle_link`, `receipt_store`.
+- Errors and warnings are deduplicated by `(code, path, message)` and sorted by code, then `null`-first
+  path, then UTF-8 message bytes.
+- `manifest_digest` is kept only as an error code.
+
+## 3. Verifier behavior
+
+- `verify_bundle_internal()` validates only immutable bundle content. External trace/replay/coverage/
+  shadow oracles are injected; absent or failing oracles fail closed.
+- `verify_bundle()` adds durable intent, link, receipt-store, and exact bundled/store record-set checks.
+  Missing link/receipt-store copy yields `incomplete`/exit 3; mismatch yields `fail`/exit 1.
+- `verify_receipt()` covers all four terminal outcomes, including non-written attempts with no bundle.
+- `record_admission()` persists only terminal pass/fail full results with create-if-absent semantics and
+  preserves the first `verified_at` on identical duplicates.
+- `reconcile_run()` counts only durable intents, receipts, links, canonical records, bundles, and
+  admissions.
+- `quarantine_temp()` and `recover_store()` emit exact result schemas with no evidence deletion;
+  unresolved temps remain incomplete.
+
+## 4. Verification
+
+| check | result |
+|---|---|
+| `test_attempt_bundle.py` | 11 passed |
+| `tools/test_verify_attempt_bundle.py` | 3 passed |
+| full plugin with built Rust binaries | 380 passed, 7 skipped, 15 subtests |
+| `git diff --check`, compile, AST-duplicate, CJK, secret, home-path sweeps | clean |
+
+Full CI and committed rehearsal were run on the resulting tree.
+
+## 5. Boundaries and limitations
+
+- No live-path wiring is claimed. The collector/verifier caller will be a later integration card.
+- Public projection generation is not implemented; the card tests canaries only for emitted verifier
+  stdout, diagnostics, admissions, and bundle members.
+- No AttemptBundle is created for non-written outcomes; their receipts are still verifiable.
+- No causal, safety, cost, paging-quality, model-quality, determinism, availability, or redaction claim.
+  `never_observed` remains right-censored.
