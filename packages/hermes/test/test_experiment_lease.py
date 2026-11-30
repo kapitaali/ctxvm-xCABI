@@ -331,3 +331,32 @@ class TestFaults:
         assert result.outcome == "rejected" and result.reason == "io_error"
         assert el.get_lease(self.root, RUN) is None
         assert not list((Path(self.root) / "ctxvm-shadow" / "leases").glob("*.tmp"))
+
+
+def test_issue_materialization_truncate_failure_is_fail_closed(tmp_path):
+    """A rejected issue must not leave an active authoritative lease if rollback truncate fails."""
+    from live import experiment_lease as el
+    orig_mat, orig_trunc = el._materialize, el._truncate
+    el._materialize = lambda *a, **k: (_ for _ in ()).throw(OSError("fsync"))
+    el._truncate = lambda *a, **k: (_ for _ in ()).throw(OSError("truncate"))
+    try:
+        r = el.issue_lease(tmp_path, run_id=RUN, profile_id="w8-shadow",
+                           owner_instance_id=OWNER, fencing_token=1,
+                           issued_at=ISSUED, expires_at=EXPIRES)
+        assert r.outcome != "created"
+        lease = el.get_lease(tmp_path, RUN)
+        assert lease is None or r.outcome == "conflict"
+    finally:
+        el._materialize, el._truncate = orig_mat, orig_trunc
+
+
+def test_quiescence_rejects_partial_intent(tmp_path):
+    from live import experiment_lease as el
+    el.issue_lease(tmp_path, run_id=RUN, profile_id="w8-shadow",
+                   owner_instance_id=OWNER, fencing_token=1,
+                   issued_at=ISSUED, expires_at=EXPIRES)
+    el.transition_lease(tmp_path, RUN, "released", owner_instance_id=OWNER, fencing_token=1)
+    partial = {"attempt_id": ATTEMPT, "run_id": RUN, "owner_instance_id": OWNER, "fencing_token": 1}
+    q = el.prove_quiescence(tmp_path, partial)
+    assert not q.proved
+    assert q.reason == "intent_schema"

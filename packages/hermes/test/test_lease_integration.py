@@ -93,3 +93,42 @@ def test_quarantine_rejects_live_owner_and_host_quiescent():
     assert any(error["code"] == "live_attempt" for error in alive["errors"])
     forbidden = ab.quarantine_temp(root, temp, "orphan_temp", host_quiescent=True)
     assert forbidden["status"] == "failed"
+
+
+def test_quarantine_attempt_temp_rechecks_intent_after_publish_lock(tmp_path):
+    import json
+    import attempt_bundle as ab
+    attempt = "sha256:" + "c" * 64
+    owner = "sha256:" + "d" * 32
+    base = tmp_path / "ctxvm-shadow"
+    (base / "attempts").mkdir(parents=True, exist_ok=True)
+    (base / "receipts").mkdir(parents=True, exist_ok=True)
+    temp = base / "attempts" / f".attempt-{ab._hex(attempt)}-0123456789abcdef.tmp"
+    temp.write_text("{}")
+    intent_path = base / "attempts" / f"{ab._hex(attempt)}.json"
+    real_try = ab._try_lock_nb
+
+    def patched_try(path):
+        fd = real_try(path)
+        if str(path).endswith(".publish.lock") and fd is not None:
+            intent_path.write_text(json.dumps({
+                "schema": "ctxvm-attempt-intent/v1",
+                "attempt_id": attempt,
+                "run_id": None,
+                "owner_instance_id": owner,
+                "attempt": 1,
+                "shape": "read-once-pressure",
+                "started_at": "2026-11-30T00:00:00.000Z",
+                "profile_id": "w8-shadow",
+                "fencing_token": None,
+            }))
+        return fd
+
+    ab._try_lock_nb = patched_try
+    try:
+        r = ab.quarantine_temp(tmp_path, temp, "orphan_temp")
+        assert r["status"] == "failed"
+        assert temp.exists()
+        assert intent_path.exists()
+    finally:
+        ab._try_lock_nb = real_try

@@ -1731,6 +1731,11 @@ def quarantine_temp(store_root: Any, temp_path: Any, reason: str,
         plock = root / "ctxvm-shadow" / "attempts" / ".publish.lock"
         pfd = _try_lock_nb(plock)
         if pfd is None:
+            _unlock_fd(intent_lock)
+            return fail("live_attempt")
+        if intent_path.is_file():
+            _unlock_fd(pfd)
+            _unlock_fd(intent_lock)
             return fail("live_attempt")
     try:
         qfd = _try_lock_nb(quarantine / ".lock")
