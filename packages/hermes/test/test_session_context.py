@@ -550,6 +550,14 @@ class RuntimeRegistryTests(unittest.TestCase):
         self.assertIsNone(self.ce.current_session_context("sess-1"))
         self.assertFalse(self.ce.clear_session_context("sess-1"))
 
+    def test_validated_cleanup_rejects_a_stale_generation(self):
+        self.assertEqual(self.ce.register_session_context(self.ctx(generation=1)), "registered")
+        self.assertEqual(self.ce.register_session_context(self.ctx(generation=2)), "replaced")
+        self.assertFalse(self.ce.clear_validated_session_partition("sess-1", self.ctx(generation=1)))
+        self.assertEqual(self.ce.current_session_context("sess-1")["generation"], 2)
+        self.assertTrue(self.ce.clear_validated_session_partition("sess-1", self.ctx(generation=2)))
+        self.assertIsNone(self.ce.current_session_context("sess-1"))
+
 
     def test_cross_profile_same_session_id_is_partitioned(self):
         self.assertEqual(self.ce.register_session_context(self.ctx(profile_id="profile-a")),
@@ -915,6 +923,12 @@ class LiveRegistrationTests(unittest.TestCase):
             registered = module.current_session_context("live-s")
             self.assertIsNotNone(registered)
             self.assertEqual(registered["generation"], 1)
+            ctx.hooks["on_session_finalize"](session_id="live-s",
+                                             session_context=context(session_id="live-s"))
+            self.assertIsNone(module.current_session_context("live-s"))
+            # A missing engine object must not leave a validated partition behind.
+            module.register_session_context(context(session_id="live-s"))
+            self.live._state()["engine_obj"] = None
             ctx.hooks["on_session_finalize"](session_id="live-s",
                                              session_context=context(session_id="live-s"))
             self.assertIsNone(module.current_session_context("live-s"))

@@ -80,7 +80,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Set, Tuple
 
 # Bumped with the adapter's wire behaviour; the host's effective-config hash includes it.
-PLUGIN_VERSION = "0.13.48"
+PLUGIN_VERSION = "0.13.49"
 
 try:  # package import (`live.context_engine`)
     from . import session_context as _session_context
@@ -447,6 +447,34 @@ def clear_session_context(session_id: Any, profile_id: Any = _PROFILE_UNSET) -> 
         return removed
 
 
+def clear_validated_session_partition(session_id: Any, context: Any) -> bool:
+    """Atomically clear one exact context partition and its keyed observer.
+
+    Validation, context removal, PageKey removal, and observer removal share one lock so a stale
+    end/finalize payload cannot delete a newer generation registered in between.
+    """
+    sid = _session_context.normalize_context_id(session_id)
+    parsed = _session_context.parse_session_context(context)
+    if sid is None or parsed is None or parsed.session_id != sid:
+        return False
+    key = _entry_key(parsed)
+    core = _session_context.canonical_json_bytes(parsed.as_dict())
+    with _SESSION_CONTEXTS_LOCK:
+        entry = _SESSION_CONTEXTS.get(key)
+        if entry is None or entry["core"] != core:
+            return False
+        _SESSION_CONTEXTS.pop(key, None)
+        _PAGE_KEYS_BY_SESSION.pop(key, None)
+        _OBSERVERS.pop(key, None)
+        remaining = {item for item in (_SESSION_INDEX.get(sid) or ())
+                     if item in _SESSION_CONTEXTS}
+        if remaining:
+            _SESSION_INDEX[sid] = remaining
+        else:
+            _SESSION_INDEX.pop(sid, None)
+    return True
+
+
 def clear_all_session_contexts() -> int:
     with _SESSION_CONTEXTS_LOCK:
         count = len(_SESSION_CONTEXTS)
@@ -742,12 +770,7 @@ class CtxvmFaultPinEngine(ContextEngine):  # type: ignore[misc, valid-type]
     def on_session_end(self, session_id: str, messages: Any = None, *,
                        session_context: Any = None) -> None:
         """Real boundary (host shutdown/unload): clear the validated partition's runtime state."""
-        valid = validate_session_context(session_id, session_context)
-        if valid is None:
-            return
-        key = _session_context.session_key(valid)
-        self.clear_observer(valid.session_id, session_key=key)
-        clear_session_context(valid.session_id, profile_id=valid.profile_id)
+        clear_validated_session_partition(session_id, session_context)
 
     # ---- Step 1 effective-config facts -----------------------------------------
 

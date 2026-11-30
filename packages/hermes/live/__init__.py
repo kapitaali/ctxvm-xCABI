@@ -96,7 +96,7 @@ from uc3_planner import UC3Planner
 
 # Bumped whenever the adapter's wire behaviour changes. Written into every
 # .meta.json so a stale in-process copy is identifiable from its output alone.
-PLUGIN_VERSION = "0.13.48"
+PLUGIN_VERSION = "0.13.49"
 
 
 def _context_engine_module():
@@ -1978,22 +1978,11 @@ def register(ctx) -> None:
             uc.on_pre_llm_call(kwargs)
 
     def _cleanup_session_partition(kwargs: Any, *, where: str) -> bool:
-        """Validate the payload context against the registered core/generation, then clear its key."""
+        """Atomically clear the exact validated partition, even without a registered engine."""
         try:
             module = _context_engine_module()
-            sc = module._session_context
-            sid = sc.normalize_context_id(kwargs.get("session_id", ""))
-            valid = module.validate_session_context(sid, kwargs.get("session_context"))
-            engine = _state().get("engine_obj")
-            if valid is None or engine is None:
-                return False
-            key = sc.session_key(valid)
-            try:
-                engine.clear_observer(valid.session_id, session_key=key)
-            except TypeError:  # an engine copy without keyed cleanup
-                engine.clear_observer(valid.session_id)
-            module.clear_session_context(valid.session_id, profile_id=valid.profile_id)
-            return True
+            return bool(module.clear_validated_session_partition(
+                kwargs.get("session_id", ""), kwargs.get("session_context")))
         except Exception as _exc:  # noqa: BLE001 - cleanup must never break a turn
             _swallow(where, _exc)
             return False

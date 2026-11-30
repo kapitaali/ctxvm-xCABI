@@ -660,6 +660,9 @@ class LiveAdapterTests(unittest.TestCase):
         self.assertEqual(len(calls), 12)  # 8 hooks (W8: +post_api_request; Step 1: +on_session_finalize) + 3 commands + 1 unload
         self.assertIn(("hook", "on_session_start"), calls)
         self.assertIn(("hook", "pre_api_request"), calls)
+        self.assertIn(("hook", "on_session_finalize"), calls)
+        manifest = (Path(_HERMES_ROOT) / "live" / "plugin.yaml").read_text(encoding="utf-8")
+        self.assertIn("- on_session_finalize", manifest)
         self.assertIn(("command", "ctxvm-trace"), calls)
         # cleanup is a named function inside register() (it also clears the observer registry)
         self.assertIn(("unload", "_unload"), calls)

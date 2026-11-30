@@ -1,5 +1,5 @@
 name: ctxvm-tracer
-version: 0.13.48
+version: 0.13.49
 description: "Telemetry-first xCABI trace capture for Hermes agent loops. Mirrors tool results, turn renders, and faults into RFC-0 JSONL without mutating messages (v0 observe-only)."
 author: "ctxvm project"
 provides_hooks:
@@ -10,3 +10,4 @@ provides_hooks:
   - pre_api_request
   - post_api_request
   - on_session_end
+  - on_session_finalize
