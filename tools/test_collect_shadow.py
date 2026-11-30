@@ -37,7 +37,13 @@ def write_plugin(home: Path, version: str = VERSION) -> None:
     live.mkdir(parents=True, exist_ok=True)
     (live / "__init__.py").write_text(f'PLUGIN_VERSION = "{version}"\n')
     (live / "plugin.yaml").write_text(f"version: {version}\n")
-    shutil.copy2(ROOT / "packages" / "hermes" / "live" / "profile_policy.py", live / "profile_policy.py")
+    src_live = ROOT / "packages" / "hermes" / "live"
+    for name in ("profile_policy.py", "collector_lifecycle.py", "attempt_bundle.py",
+                 "canonical_store.py", "session_context.py", "experiment_lease.py",
+                 "shadow_schema.py", "page_key.py", "context_engine.py"):
+        src = src_live / name
+        if src.exists():
+            shutil.copy2(src, live / name)
 
 
 def write_installed(hermes_home: Path, version: str = VERSION) -> None:

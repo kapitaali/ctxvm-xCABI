@@ -18,7 +18,7 @@ Make xCABI an adoptable open trace standard (08.1-UPDATE-PROMPT.md §1). Priorit
 - **dsh lane (W22):** passive + active stub LANDED in ctxvm/open-dsh (`c623936`, `2eb8b4c`); mirror default, active opt-in. Adapter 35 pass + 1 skip; local mock + real Nous receipts clean (`RR-ACTIVESTUB-REVIEW`).
 - Gateway: pid 3930 holds 0.13.37; nine fresh `w8-shadow` sessions passed trace/schema/checker/replay gates.
 ## Next three (ordered, one line each)
-1. Step 1 primitives landed through lease/quiescence 0.13.51 (fix1+b95656e+fix2 rereview blockers addressed; re-review pending). Collector attempt lifecycle wiring card ROUTED to Hermes lane (implementation authorized under card boundaries). No sync/new batch/corpus growth.
+1. Step 1 primitives landed through lease/quiescence 0.13.51 (fix1+b95656e+fix2 rereview blockers addressed; re-review pending). Collector attempt lifecycle wiring LANDED on Hermes lane (fake-runner/Step 1 seam, review pending). No sync/new batch/corpus growth.
 2. E0 double negative PUBLISHED; E2 FAIL 2/5 CLOSED, HELD $0 — retry = new ruling. W8 parked.
 3. G3 prereg, D17 publication, D19/P11/H19 owner-gated; page.evict/stub wire landed.
 

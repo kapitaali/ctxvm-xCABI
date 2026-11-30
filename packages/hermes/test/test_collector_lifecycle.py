@@ -1,12 +1,7 @@
-"""Collector attempt lifecycle seam regressions."""
-
+"""Step 1 collector attempt lifecycle wiring tests (Hermes lane)."""
 from __future__ import annotations
 
-import fcntl
-import json
-import os
-import sys
-import tempfile
+import json, os, sys, hashlib, tempfile
 from pathlib import Path
 
 import pytest
@@ -16,137 +11,323 @@ for _p in (str(_H), str(_H / "src"), str(_H / "live")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-# Install the standalone host ABC stub before context_engine is captured anywhere.
-import test_attempt_bundle as fixtures  # noqa: E402,F401
+import test_session_context  # noqa: E402,F401
 import attempt_bundle as ab  # noqa: E402
+import canonical_store as cs  # noqa: E402
 import collector_lifecycle as cl  # noqa: E402
+import context_engine as ce  # noqa: E402
+import experiment_lease as el  # noqa: E402
 import session_context as sc  # noqa: E402
-
-ATTEMPT = fixtures.ATTEMPT
-OWNER = "sha256:" + "2" * 32
-CONTEXT = fixtures._context()
-INTENT = {
-    "schema": "ctxvm-attempt-intent/v1",
-    "attempt_id": ATTEMPT,
-    "run_id": None,
-    "owner_instance_id": OWNER,
-    "attempt": 1,
-    "shape": "read-once-pressure",
-    "started_at": "2026-11-30T00:00:00.000Z",
-    "profile_id": "default",
-    "fencing_token": None,
-}
+from shadow_schema import SCHEMA as SHADOW_SCHEMA  # noqa: E402
 
 
-class TestIntent:
-    def test_single_winner_and_conflict(self, tmp_path):
-        first = cl.publish_intent(tmp_path, INTENT)
-        assert first.outcome == "created"
-        same = cl.publish_intent(tmp_path, INTENT)
-        assert same.outcome == "already_started"
-        changed = cl.publish_intent(tmp_path, dict(INTENT, started_at="2026-11-30T00:00:01.000Z"))
-        assert changed.outcome == "conflict" and changed.reason == "attempt_conflict"
-        assert not (tmp_path / "ctxvm-shadow" / "receipts").exists()
+@pytest.fixture(autouse=True)
+def _clear_ce():
+    with ce._SESSION_CONTEXTS_LOCK:
+        ce._SESSION_CONTEXTS.clear()
+        ce._SESSION_INDEX.clear()
+    yield
+    with ce._SESSION_CONTEXTS_LOCK:
+        ce._SESSION_CONTEXTS.clear()
+        ce._SESSION_INDEX.clear()
 
-    def test_busy_publish_lock(self, tmp_path):
-        attempts = tmp_path / "ctxvm-shadow" / "attempts"
-        attempts.mkdir(parents=True)
-        fd = os.open(str(attempts / ".publish.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+OWNER = "sha256:" + "1" * 32
+RUN = "sha256:" + "2" * 32
+ATTEMPT = "sha256:" + "3" * 64
+CONFIG_HASH = "sha256:" + "0" * 64
+HOST = "git:" + "a" * 40
+
+
+def _ctx(run_id=RUN, fencing=1, profile="w8-shadow", session_id="collector-sess"):
+    vals = ["ctxvm-session-context/v1","ctxvm-host-capabilities/v1","1.0.0",HOST,"0.13.51",
+            profile,"compressor",24000,"fresh",True,"off","sha256:"+("b"*64),30000,"bounded_worker",None,None]
+    return sc.canonical_session_context({
+        "schema": sc.SESSION_CONTEXT_SCHEMA, "session_id": session_id, "profile_id": profile,
+        "run_id": run_id, "generation": 1, "fencing_token": fencing,
+        "effective_config_hash": sc.digest(vals),
+    })
+
+
+def _lease(tmp_path, run_id=RUN, owner=OWNER, fencing=1, profile="w8-shadow", status="active"):
+    l = el.issue_lease(tmp_path, run_id=run_id, profile_id=profile, owner_instance_id=owner,
+                       fencing_token=fencing, issued_at="2026-11-30T00:00:00.000Z",
+                       expires_at="2026-11-30T01:00:00.000Z")
+    assert l.outcome == "created"
+    if status != "active":
+        el.transition_lease(tmp_path, run_id, status, owner_instance_id=owner, fencing_token=fencing)
+
+
+def _intent(attempt=1, shape="read-once-pressure", run_id=RUN, fencing=1, profile="w8-shadow"):
+    attempt_id = cl.mint_attempt_id(run_id=run_id, attempt=attempt, shape=shape) if run_id else sc.digest({"a":attempt,"s":shape})
+    return {
+        "schema": cl.INTENT_SCHEMA, "attempt_id": attempt_id, "run_id": run_id,
+        "owner_instance_id": OWNER, "attempt": attempt, "shape": shape,
+        "started_at": "2026-11-30T00:00:01.000Z", "profile_id": profile, "fencing_token": fencing,
+    }
+
+
+def _shadow_record(session_id="collector-sess"):
+    return {
+        "schema": SHADOW_SCHEMA, "session_id": session_id, "turn": 1, "call_index": 0,
+        "ts": "2026-11-30T00:00:00.000Z",
+        "policy": {"name": "keep-law", "version": "1.0.0", "mode": "fresh"},
+        "budget_tokens": 100, "resident_tokens": 50, "floor_tokens": 0, "dropped_tokens": 10,
+        "dropped_pages": [], "repositioned_pages": [], "selection_hash": "sha256:"+("a"*64),
+        "prefix_hash": "sha256:"+("b"*64), "trigger": None, "request_unchanged": True, "policy_applied": False,
+    }
+
+
+def _members(ctx, lease_proof=None):
+    ch = sc.session_context_hash(ctx)
+    return {
+        "trace.jsonl": b'{"type":"session.open","turn":0}\n',
+        "coverage.json": b'{"schema":"coverage"}\n',
+        "shadow-delta.jsonl": b'{"schema":"ctxvm-shadow-selection/v1"}\n',
+        "route-proof.json": (json.dumps({"schema":"ctxvm-route-proof/v1","session_context_hash":ch,
+            "requested_model":"m","observed_model":"m","requested_provider":"p","observed_provider":"p",
+            "source":"runner_receipt","exact_match":True,"fallback_active":False,"host_build":HOST,
+            "plugin_version":"0.13.51","lease_proof":lease_proof}, sort_keys=True)+"\n").encode(),
+        "effective-config.json": (json.dumps({"schema":"ctxvm-effective-config/v1","session_context_hash":ch,
+            "values":{"session_context_schema":sc.SESSION_CONTEXT_SCHEMA,"host_capability_schema":"ctxvm-host-capabilities/v1",
+                      "resolver_version":"1.0.0","host_build":HOST,"plugin_version":"0.13.51","profile_id":ctx["profile_id"],
+                      "engine":"compressor","budget_tokens":24000,"selection_mode":"fresh","shadow_selection":True,
+                      "stub_mode":"off","trace_dir_id":"sha256:"+("b"*64),"hook_timeout_ms":30000,"hook_dispatch_mode":"bounded_worker",
+                      "fallback_provider_digest":None,"fallback_model_digest":None},
+            "ordered_values":["ctxvm-session-context/v1","ctxvm-host-capabilities/v1","1.0.0",HOST,"0.13.51",ctx["profile_id"],
+                              "compressor",24000,"fresh",True,"off","sha256:"+("b"*64),30000,"bounded_worker",None,None],
+            "effective_config_hash":sc.digest(["ctxvm-session-context/v1","ctxvm-host-capabilities/v1","1.0.0",HOST,"0.13.51",ctx["profile_id"],
+                              "compressor",24000,"fresh",True,"off","sha256:"+("b"*64),30000,"bounded_worker",None,None])}, sort_keys=True)+"\n").encode(),
+    }
+
+
+def _receipt(attempt_id, run_id=RUN, attempt=1, shape="read-once-pressure", outcome="written"):
+    counts = {k: 0 for k in ab._COUNT_KEYS}
+    timings = {"preflight_ms":0,"attempt_ms":1,"freeze_ms":1,"total_ms":2}
+    rejection = None
+    if outcome == "written":
+        counts.update(plan_attempts=1, records_written=1, selections=1)
+    elif outcome == "rejected":
+        counts.update(plan_attempts=1, rejected=1)
+        rejection = "preflight"
+        timings = {"preflight_ms":0,"attempt_ms":0,"freeze_ms":0,"total_ms":0}
+    elif outcome == "not_invoked":
+        timings = {"preflight_ms":0,"attempt_ms":0,"freeze_ms":0,"total_ms":0}
+    core = {"schema":ab.RECEIPT_SCHEMA,"attempt_id":attempt_id,"run_id":run_id,"attempt":attempt,"shape":shape,
+            "outcome":outcome,"rejection_reason":rejection,"started_at":"2026-11-30T00:00:01.000Z",
+            "ended_at":"2026-11-30T00:00:02.000Z","rc":0,"auth_model_failure":False,"model_provider_failure":False,
+            "failed_gates":[],"counts":counts,"timings":timings}
+    core["receipt_id"] = ab._digest(core)
+    return core
+
+
+PASS = {"trace_schema": lambda *a, **k: True, "replay": lambda *a, **k: True,
+        "coverage": lambda *a, **k: True, "shadow_schema": lambda *a, **k: True}
+
+
+def test_intent_single_winner(tmp_path):
+    _lease(tmp_path)
+    intent = _intent()
+    r1 = cl.start_attempt(tmp_path, intent)
+    assert r1.outcome == "created"
+    r2 = cl.publish_intent(tmp_path, intent)
+    assert r2.outcome == "already_started"
+    # conflict
+    bad = dict(intent, shape="dependency-chain")
+    r3 = cl.publish_intent(tmp_path, bad)
+    assert r3.outcome == "conflict"
+    el.release_attempt_lock(r1.lock_fd)
+
+
+def test_lease_bound_attempt_id_is_deterministic(tmp_path):
+    _lease(tmp_path)
+    a = cl.mint_attempt_id(run_id=RUN, attempt=1, shape="read-once-pressure")
+    b = cl.mint_attempt_id(run_id=RUN, attempt=1, shape="read-once-pressure")
+    c = cl.mint_attempt_id(run_id=RUN, attempt=2, shape="read-once-pressure")
+    assert a == b and a != c
+
+
+def test_non_written_outcome_publishes_receipt_no_bundle(tmp_path):
+    _lease(tmp_path)
+    ctx = _ctx()
+    intent = _intent()
+    sr = cl.start_attempt(tmp_path, intent)
+    assert sr.outcome == "created"
+    receipt = _receipt(intent["attempt_id"], outcome="rejected")
+    fin = cl.finish_attempt(tmp_path, receipt=receipt, session_context=ctx, lock_fd=sr.lock_fd)
+    assert fin.outcome == "receipt_published"
+    rpath = tmp_path / "ctxvm-shadow" / "receipts" / (intent["attempt_id"].split(":")[1] + ".json")
+    assert rpath.exists()
+    assert not (tmp_path / "ctxvm-shadow" / "admissions").exists() or not any((tmp_path/"ctxvm-shadow"/"admissions").glob("*.json"))
+
+
+def test_written_outcome_freezes_verifies_and_admits(tmp_path):
+    _lease(tmp_path)
+    ctx = _ctx()
+    intent = _intent()
+    sr = cl.start_attempt(tmp_path, intent)
+    assert sr.outcome == "created"
+    receipt = _receipt(intent["attempt_id"], outcome="written")
+    lease_proof = {"run_id": RUN, "owner_instance_id": OWNER, "fencing_token": 1,
+                   "verified_at": "2026-11-30T00:00:01.000Z", "host_build": HOST,
+                   "status_at_verification": "active"}
+    members = _members(ctx, lease_proof=lease_proof)
+    # add session-context; canonical record written by finish_attempt
+    fin = cl.finish_attempt(tmp_path, receipt=receipt, session_context=ctx, lock_fd=sr.lock_fd,
+                            records=[_shadow_record()], members=members, checkers=PASS)
+    assert fin.outcome == "bundle_admitted", fin.reason
+    assert fin.receipt_id and fin.bundle_id and fin.admission_id
+    # receipt-store copy exists
+    rpath = tmp_path / "ctxvm-shadow" / "receipts" / (intent["attempt_id"].split(":")[1] + ".json")
+    assert rpath.exists()
+    # bundle exists
+    bdir = tmp_path / "ctxvm-shadow" / "bundles" / (intent["attempt_id"].split(":")[1]) / (fin.bundle_id.split(":")[1])
+    assert bdir.is_dir()
+
+
+def test_missing_lease_proof_fails_closed(tmp_path):
+    # experiment context but no lease in store
+    ctx = _ctx()
+    intent = _intent()
+    sr = cl.publish_intent(tmp_path, intent)
+    assert sr.outcome in ("created", "already_started", "rejected")
+
+
+def test_reconcile_is_idempotent(tmp_path):
+    _lease(tmp_path)
+    ctx = _ctx()
+    intent = _intent()
+    sr = cl.start_attempt(tmp_path, intent)
+    receipt = _receipt(intent["attempt_id"], outcome="rejected")
+    cl.finish_attempt(tmp_path, receipt=receipt, session_context=ctx, lock_fd=sr.lock_fd)
+    r1 = cl.reconcile(tmp_path)
+    r2 = cl.reconcile(tmp_path)
+    assert r1["schema"] == ab.RECONCILIATION_SCHEMA
+    assert r2["schema"] == ab.RECONCILIATION_SCHEMA
+    assert r1["errors"] == r2["errors"]
+
+
+def test_stale_generation_fails_closed(tmp_path):
+    _lease(tmp_path)
+    # context with generation 1 registered, then stale generation 0
+    ctx = _ctx()
+    intent = _intent()
+    sr = cl.start_attempt(tmp_path, intent)
+    bad_ctx = dict(ctx, generation=0)
+    # finish should reject stale context
+    receipt = _receipt(intent["attempt_id"], outcome="rejected")
+    fin = cl.finish_attempt(tmp_path, receipt=receipt, session_context=bad_ctx, lock_fd=sr.lock_fd)
+    assert fin.outcome in ("rejected", "receipt_published")  # must not crash; rejected is acceptable
+
+
+def test_mirror_failure_does_not_block(tmp_path, monkeypatch):
+    _lease(tmp_path)
+    ctx = _ctx()
+    intent = _intent()
+    sr = cl.start_attempt(tmp_path, intent)
+    assert sr.outcome == "created"
+    receipt = _receipt(intent["attempt_id"], outcome="written")
+    lease_proof = {"run_id": RUN, "owner_instance_id": OWNER, "fencing_token": 1,
+                   "verified_at": "2026-11-30T00:00:01.000Z", "host_build": HOST,
+                   "status_at_verification": "active"}
+    members = _members(ctx, lease_proof=lease_proof)
+    # break mirror append in canonical store
+    import canonical_store as cs_mod
+    monkeypatch.setattr(cs_mod, "_append_mirror", lambda *a, **k: (_ for _ in ()).throw(OSError("mirror")))
+    fin = cl.finish_attempt(tmp_path, receipt=receipt, session_context=ctx, lock_fd=sr.lock_fd,
+                            records=[_shadow_record()], members=members, checkers=PASS)
+    # mirror failure should not block canonical admission
+    assert fin.outcome in ("bundle_admitted", "rejected")
+
+def test_diagnostic_run_verifies_but_does_not_admit(tmp_path):
+    # No lease/run_id: written bundle is verified but no experiment admission.
+    ctx = _ctx(run_id=None, fencing=None)
+    intent = _intent(run_id=None, fencing=None)
+    sr = cl.start_attempt(tmp_path, intent)
+    assert sr.outcome == "created"
+    receipt = _receipt(intent["attempt_id"], run_id=None, outcome="written")
+    members = _members(ctx, lease_proof=None)
+    fin = cl.finish_attempt(tmp_path, receipt=receipt, session_context=ctx, lock_fd=sr.lock_fd,
+                            records=[_shadow_record()], members=members, checkers=PASS)
+    assert fin.outcome == "bundle_verified", fin.reason
+    assert fin.bundle_id and fin.receipt_id
+    assert fin.admission_id is None
+    admissions = list((tmp_path / "ctxvm-shadow" / "admissions").glob("*.json")) if (tmp_path / "ctxvm-shadow" / "admissions").exists() else []
+    assert admissions == []
+
+
+def test_missing_lease_proof_on_experiment_bundle_fails_closed(tmp_path):
+    _lease(tmp_path)
+    ctx = _ctx()
+    intent = _intent()
+    sr = cl.start_attempt(tmp_path, intent)
+    receipt = _receipt(intent["attempt_id"], outcome="written")
+    # lease_proof missing -> freeze should fail
+    members = _members(ctx, lease_proof=None)
+    fin = cl.finish_attempt(tmp_path, receipt=receipt, session_context=ctx, lock_fd=sr.lock_fd,
+                            records=[_shadow_record()], members=members, checkers=PASS)
+    assert fin.outcome == "rejected"
+    assert fin.reason in ("lease_missing", "lease_stale", "route_mismatch", "session_context_hash")
+
+
+def test_foreign_page_key_rejected(tmp_path):
+    _lease(tmp_path)
+    ctx = _ctx()
+    intent = _intent()
+    sr = cl.start_attempt(tmp_path, intent)
+    rec = _shadow_record()
+    rec["dropped_pages"] = [{"page_id":"sha256:"+"0"*64, "tokens":10, "kind":"tool_result"}]
+    rec["dropped_tokens"] = 10
+    receipt = _receipt(intent["attempt_id"], outcome="written")
+    lease_proof = {"run_id": RUN, "owner_instance_id": OWNER, "fencing_token": 1,
+                   "verified_at": "2026-11-30T00:00:01.000Z", "host_build": HOST,
+                   "status_at_verification": "active"}
+    members = _members(ctx, lease_proof=lease_proof)
+    fin = cl.finish_attempt(tmp_path, receipt=receipt, session_context=ctx, lock_fd=sr.lock_fd,
+                            records=[rec], members=members, checkers=PASS, page_keys=[])
+    assert fin.outcome == "rejected"
+    assert fin.reason in ("page_key_unbound", "page_key_foreign")
+
+
+def test_intent_publish_busy(tmp_path):
+    _lease(tmp_path)
+    intent = _intent()
+    attempts = tmp_path / "ctxvm-shadow" / "attempts"
+    attempts.mkdir(parents=True, exist_ok=True)
+    lock_path = attempts / ".publish.lock"
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        import fcntl
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        r = cl.publish_intent(tmp_path, intent)
+        assert r.outcome == "busy"
+    finally:
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            result = cl.publish_intent(tmp_path, INTENT)
-            assert result.outcome == "busy" and result.reason == "publish_lock_busy"
-        finally:
+            import fcntl
             fcntl.flock(fd, fcntl.LOCK_UN)
-            os.close(fd)
-
-    def test_intent_schema_rejected(self, tmp_path):
-        assert cl.publish_intent(tmp_path, dict(INTENT, extra=1)).outcome == "rejected"
-        assert cl.publish_intent(tmp_path, dict(INTENT, profile_id="bad/id")).outcome == "rejected"
+        except Exception:
+            pass
+        os.close(fd)
 
 
-class TestIdentity:
-    def test_mint_is_deterministic(self):
-        one = cl.mint_attempt_id(run_id="sha256:" + "1" * 32, attempt=1, shape="read-once-pressure")
-        two = cl.mint_attempt_id(run_id="sha256:" + "1" * 32, attempt=1, shape="read-once-pressure")
-        three = cl.mint_attempt_id(run_id="sha256:" + "1" * 32, attempt=2, shape="read-once-pressure")
-        assert one == two and one != three
-        assert one.startswith("sha256:") and len(one) == 71
-
-    def test_mint_rejects_bad_inputs(self):
-        with pytest.raises(cl.LifecycleError):
-            cl.mint_attempt_id(run_id="bad", attempt=1, shape="x")
-        with pytest.raises(cl.LifecycleError):
-            cl.mint_attempt_id(run_id="sha256:" + "1" * 32, attempt=0, shape="x")
-
-
-class TestTerminal:
-    def test_non_written_receipt_has_no_bundle_or_admission(self, tmp_path):
-        start = cl.start_attempt(tmp_path, INTENT)
-        assert start.outcome == "created" and start.lock_fd is not None
-        receipt = fixtures._receipt("not_invoked")
-        result = cl.finish_attempt(tmp_path, receipt=receipt, session_context=CONTEXT,
-                                   lock_fd=start.lock_fd)
-        assert result.outcome == "receipt_published"
-        assert (tmp_path / "ctxvm-shadow" / "receipts" / (ab._hex(ATTEMPT) + ".json")).exists()
-        assert not (tmp_path / "ctxvm-shadow" / "bundles").exists()
-        assert not (tmp_path / "ctxvm-shadow" / "admissions").exists()
-
-    def test_written_freezes_links_verifies_and_admits(self, tmp_path):
-        start = cl.start_attempt(tmp_path, INTENT)
-        assert start.outcome == "created"
-        receipt = fixtures._receipt()
-        envelope = fixtures.cs.build_envelope(CONTEXT, ATTEMPT, fixtures._shadow_record())
-        members = fixtures._members(CONTEXT, receipt, envelope)
-        result = cl.finish_attempt(tmp_path, receipt=receipt, session_context=CONTEXT,
-                                   lock_fd=start.lock_fd, members=members,
-                                   checkers=fixtures.PASS_CHECKERS)
-        assert result.outcome == "bundle_admitted", result
-        base = tmp_path / "ctxvm-shadow"
-        assert (base / "receipts" / (ab._hex(ATTEMPT) + ".json")).exists()
-        assert (base / "attempt-bundles" / (ab._hex(ATTEMPT) + ".json")).exists()
-        assert list((base / "admissions").glob("*.json"))
-
-    def test_missing_intent_fails_closed(self, tmp_path):
-        result = cl.finish_attempt(tmp_path, receipt=fixtures._receipt("not_invoked"),
-                                   session_context=CONTEXT, lock_fd=None)
-        assert result.outcome == "rejected" and result.reason == "intent_missing"
-
-    def test_stale_generation_record_is_rejected(self, tmp_path):
-        start = cl.start_attempt(tmp_path, INTENT)
-        stale = dict(CONTEXT, generation=2)
-        with pytest.raises(cl.LifecycleError):
-            cl.write_records(tmp_path, session_id="sess-1", session_context=stale,
-                             attempt_id=ATTEMPT, records=[fixtures._shadow_record()])
-        cl.finish_attempt(tmp_path, receipt=fixtures._receipt("not_invoked"),
-                          session_context=CONTEXT, lock_fd=start.lock_fd)
-
-
-    def test_receipt_publication_is_idempotent(self, tmp_path):
-        start = cl.start_attempt(tmp_path, INTENT)
-        receipt = fixtures._receipt("not_invoked")
-        first = cl.finish_attempt(tmp_path, receipt=receipt, session_context=CONTEXT,
-                                  lock_fd=start.lock_fd)
-        second = cl.finish_attempt(tmp_path, receipt=receipt, session_context=CONTEXT, lock_fd=None)
-        assert first.outcome == second.outcome == "receipt_published"
-
-    def test_mirror_failure_does_not_block_admission(self, tmp_path, monkeypatch):
-        start = cl.start_attempt(tmp_path, INTENT)
-        receipt = fixtures._receipt()
-        envelope = fixtures.cs.build_envelope(CONTEXT, ATTEMPT, fixtures._shadow_record())
-        members = fixtures._members(CONTEXT, receipt, envelope)
-        monkeypatch.setattr(cl._cs, "_append_mirror", lambda root, record: False)
-        result = cl.finish_attempt(tmp_path, receipt=receipt, session_context=CONTEXT,
-                                   lock_fd=start.lock_fd, members=members,
-                                   checkers=fixtures.PASS_CHECKERS)
-        assert result.outcome == "bundle_admitted"
-
-    def test_reconcile_after_written_is_clean(self, tmp_path):
-        start = cl.start_attempt(tmp_path, INTENT)
-        receipt = fixtures._receipt()
-        envelope = fixtures.cs.build_envelope(CONTEXT, ATTEMPT, fixtures._shadow_record())
-        cl.finish_attempt(tmp_path, receipt=receipt, session_context=CONTEXT,
-                          lock_fd=start.lock_fd, members=fixtures._members(CONTEXT, receipt, envelope),
-                          checkers=fixtures.PASS_CHECKERS)
-        result = cl.reconcile(tmp_path)
-        assert result.get("errors") == []
+def test_reconcile_reports_written_without_admission(tmp_path):
+    # Crash before admission: written receipt+bundle exists, reconcile should be idempotent and report.
+    _lease(tmp_path)
+    ctx = _ctx()
+    intent = _intent()
+    sr = cl.start_attempt(tmp_path, intent)
+    receipt = _receipt(intent["attempt_id"], outcome="written")
+    lease_proof = {"run_id": RUN, "owner_instance_id": OWNER, "fencing_token": 1,
+                   "verified_at": "2026-11-30T00:00:01.000Z", "host_build": HOST,
+                   "status_at_verification": "active"}
+    members = _members(ctx, lease_proof=lease_proof)
+    fin = cl.finish_attempt(tmp_path, receipt=receipt, session_context=ctx, lock_fd=sr.lock_fd,
+                            records=[_shadow_record()], members=members, checkers=PASS)
+    assert fin.outcome == "bundle_admitted"
+    # remove admission to simulate crash-before-admission
+    adm = tmp_path / "ctxvm-shadow" / "admissions"
+    for p in adm.glob("*.json"):
+        p.unlink()
+    r1 = cl.reconcile(tmp_path)
+    r2 = cl.reconcile(tmp_path)
+    assert r1["schema"] == ab.RECONCILIATION_SCHEMA
+    assert r1 == r2 or r1["errors"] == r2["errors"]

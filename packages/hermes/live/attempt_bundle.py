@@ -33,16 +33,18 @@ except ImportError:  # flat fallback
     from shadow_schema import validate_record as validate_shadow  # type: ignore[no-redef]
 
 __all__ = [
-    "BUNDLE_SCHEMA", "RECEIPT_SCHEMA", "MANIFEST_SCHEMA", "ADMISSION_SCHEMA",
+    "BUNDLE_SCHEMA", "RECEIPT_SCHEMA", "INTENT_SCHEMA", "MANIFEST_SCHEMA", "ADMISSION_SCHEMA",
     "VERIFICATION_SCHEMA", "RECEIPT_VERIFICATION_SCHEMA", "REVISED",
     "VERIFIER_VERSION", "CONTRACT_VERSION", "CHECK_IDS", "FREEZE_MEMBERS",
-    "BundleError", "freeze_bundle", "verify_bundle_internal", "verify_bundle_record_set",
-    "verify_bundle", "verify_receipt", "read_receipt", "verify_receipt_timing",
+    "BundleError", "validate_intent", "publish_intent", "freeze_bundle",
+    "verify_bundle_internal", "verify_bundle_record_set", "verify_bundle",
+    "verify_receipt", "read_receipt", "verify_receipt_timing",
     "reconcile_run", "record_admission", "quarantine_temp", "recover_store",
 ]
 
 BUNDLE_SCHEMA = "ctxvm-attempt-bundle/v1"
 RECEIPT_SCHEMA = "ctxvm-attempt-receipt/v1"
+INTENT_SCHEMA = "ctxvm-attempt-intent/v1"
 MANIFEST_SCHEMA = BUNDLE_SCHEMA
 ADMISSION_SCHEMA = "ctxvm-attempt-admission/v1"
 VERIFICATION_SCHEMA = "ctxvm-bundle-verification/v1"
@@ -301,6 +303,96 @@ def validate_receipt(value: Any) -> Dict[str, Any]:
     if value["receipt_id"] != _digest(core):
         raise BundleError("receipt_digest")
     return dict(value)
+
+
+def validate_intent(value: Any) -> Dict[str, Any]:
+    """Validate the exact ctxvm-attempt-intent/v1 shape; never repairs."""
+    if not isinstance(value, dict):
+        raise BundleError("intent_schema")
+    top = {"schema", "attempt_id", "run_id", "owner_instance_id", "attempt",
+           "shape", "started_at", "profile_id", "fencing_token"}
+    if set(value) != top or value.get("schema") != INTENT_SCHEMA:
+        raise BundleError("intent_schema")
+    if not isinstance(value.get("attempt_id"), str) or not _DIGEST64.fullmatch(value["attempt_id"]):
+        raise BundleError("intent_schema")
+    run_id = value.get("run_id")
+    if run_id is not None and (not isinstance(run_id, str) or not _DIGEST32.fullmatch(run_id)):
+        raise BundleError("intent_schema")
+    owner = value.get("owner_instance_id")
+    if not isinstance(owner, str) or not _DIGEST32.fullmatch(owner):
+        raise BundleError("intent_schema")
+    if not _validate_int(value.get("attempt"), minimum=1, maximum=2 ** 31 - 1):
+        raise BundleError("intent_schema")
+    if value.get("shape") not in _SHAPES:
+        raise BundleError("intent_schema")
+    if not _validate_timestamp(value.get("started_at")):
+        raise BundleError("intent_schema")
+    profile = value.get("profile_id")
+    if not isinstance(profile, str):
+        raise BundleError("intent_schema")
+    try:
+        norm_profile = _sc.normalize_context_id(profile)
+    except Exception:
+        raise BundleError("intent_schema")
+    if norm_profile is None or norm_profile != profile:
+        raise BundleError("intent_schema")
+    fencing = value.get("fencing_token")
+    if (run_id is None) != (fencing is None):
+        raise BundleError("intent_schema")
+    if fencing is not None and not _validate_int(fencing, minimum=1, maximum=2 ** 63 - 1):
+        raise BundleError("intent_schema")
+    return dict(value)
+
+
+def publish_intent(store_root: Any, intent: Any) -> str:
+    """Create-if-absent durable attempt intent publication. Returns created|already_started|conflict|busy."""
+    root = Path(store_root)
+    if not root.is_absolute() or not root.is_dir():
+        raise BundleError("io_error")
+    value = validate_intent(intent)
+    base = root / "ctxvm-shadow"
+    attempts = base / "attempts"
+    attempts.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _fsync_dir(base) if base.is_dir() else None
+    publish_lock = attempts / ".publish.lock"
+    fd = os.open(str(publish_lock), os.O_CREAT | os.O_RDWR, 0o600)
+    os.fchmod(fd, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return "busy"
+        attempt_hex = _hex(value["attempt_id"])
+        final = attempts / f"{attempt_hex}.json"
+        nonce = secrets.token_hex(8)
+        temp = attempts / f".attempt-{attempt_hex}-{nonce}.tmp"
+        payload = _stored(value)
+        tfd = os.open(str(temp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            os.fchmod(tfd, 0o600)
+            os.write(tfd, payload)
+            os.fsync(tfd)
+        finally:
+            os.close(tfd)
+        try:
+            os.link(str(temp), str(final))
+            temp.unlink(missing_ok=True)
+            _fsync_dir(attempts)
+            return "created"
+        except FileExistsError:
+            temp.unlink(missing_ok=True)
+            try:
+                existing = _read_json(final, reason="intent_schema")
+            except BundleError:
+                return "conflict"
+            if existing == value:
+                return "already_started"
+            return "conflict"
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
 
 
 def verify_receipt_timing(receipt: Any) -> bool:

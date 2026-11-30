@@ -22,11 +22,13 @@ from typing import Any, Dict, Mapping, Optional, Sequence
 try:  # package import (`live.collector_lifecycle`)
     from . import attempt_bundle as _ab
     from . import canonical_store as _cs
+    from . import context_engine as _ce
     from . import experiment_lease as _lease
     from . import session_context as _sc
 except ImportError:  # flat fallback
     import attempt_bundle as _ab  # type: ignore[no-redef]
     import canonical_store as _cs  # type: ignore[no-redef]
+    import context_engine as _ce  # type: ignore[no-redef]
     import experiment_lease as _lease  # type: ignore[no-redef]
     import session_context as _sc  # type: ignore[no-redef]
 
@@ -235,6 +237,7 @@ def write_records(store_root: Any, *, session_id: Any, session_context: Any, att
     context = _sc.parse_session_context(session_context)
     if context is None:
         raise LifecycleError("session_context")
+    _ce.register_session_context(_sc.canonical_session_context(session_context))
     written = {}
     for record in records:
         result = _cs.write_record(root=str(store_root), session_id=session_id,
@@ -298,7 +301,7 @@ def finish_attempt(store_root: Any, *, receipt: Any, session_context: Any,
 
     try:
         record_members = write_records(store_root, session_id=context.session_id,
-                                       session_context=context, attempt_id=value["attempt_id"],
+                                       session_context=session_context, attempt_id=value["attempt_id"],
                                        records=records, page_keys=page_keys)
         prepared = dict(members or {})
         prepared.update(record_members)
@@ -333,6 +336,10 @@ def finish_attempt(store_root: Any, *, receipt: Any, session_context: Any,
                                    / _hex(value["attempt_id"]) / _hex(bundle_id),
                                    store_root, checkers=checkers)
         if result.get("status") in ("pass", "fail"):
+            if context.run_id is None:
+                # Non-experiment/diagnostic run: freeze+verify only, no experiment admission.
+                _lease.release_attempt_lock(lock_fd)
+                return FinishResult("bundle_verified", None, value["receipt_id"], bundle_id)
             admission = _ab.record_admission(result, store_root)
             _lease.release_attempt_lock(lock_fd)
             return FinishResult("bundle_admitted", None, value["receipt_id"], bundle_id,
