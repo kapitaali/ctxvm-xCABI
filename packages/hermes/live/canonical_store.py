@@ -17,6 +17,7 @@ import json
 import os
 import re
 import secrets
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional
@@ -57,6 +58,7 @@ _RUN_RE = re.compile(r"^sha256:[0-9a-f]{32}$")
 _NONCE_RE = re.compile(r"^[0-9a-f]{16}$")
 
 DIAGNOSTICS: list = []
+_STATE_LOCK = threading.Lock()
 
 COUNTERS: Dict[str, int] = {
     "shadowPlanAttempts": 0,
@@ -93,8 +95,9 @@ def diagnostics() -> list:
 
 
 def _note(outcome: str, reason: Optional[str], record_id: Optional[str] = None) -> None:
-    DIAGNOSTICS.append({"outcome": outcome, "reason": reason, "record_id": record_id})
-    del DIAGNOSTICS[:-50]
+    with _STATE_LOCK:
+        DIAGNOSTICS.append({"outcome": outcome, "reason": reason, "record_id": record_id})
+        del DIAGNOSTICS[:-50]
 
 
 def reset_counters() -> None:
@@ -198,15 +201,16 @@ def canonical_record_bytes(envelope: Any) -> bytes:
 
 def _terminal(result: WriteResult) -> WriteResult:
     _note(result.outcome, result.reason, result.record_id)
-    if result.outcome == "rejected":
-        COUNTERS["shadowRejected"] += 1
-        COUNTERS["shadowPlanAttempts"] += 1
-    elif result.outcome == "unbound":
-        COUNTERS["shadowUnbound"] += 1
-        COUNTERS["shadowPlanAttempts"] += 1
-    elif result.outcome == "written" and not result.duplicate:
-        COUNTERS["shadowSelections"] += 1
-        COUNTERS["shadowPlanAttempts"] += 1
+    with _STATE_LOCK:
+        if result.outcome == "rejected":
+            COUNTERS["shadowRejected"] += 1
+            COUNTERS["shadowPlanAttempts"] += 1
+        elif result.outcome == "unbound":
+            COUNTERS["shadowUnbound"] += 1
+            COUNTERS["shadowPlanAttempts"] += 1
+        elif result.outcome == "written" and not result.duplicate:
+            COUNTERS["shadowSelections"] += 1
+            COUNTERS["shadowPlanAttempts"] += 1
     return result
 
 
@@ -319,6 +323,7 @@ def write_record(*, root: Any, session_id: Any, session_context: Any, attempt_id
     try:
         try:
             lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+            os.fchmod(lock_fd, 0o600)
             fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
             if exc.errno in (errno.EACCES, errno.EAGAIN):
@@ -342,7 +347,10 @@ def write_record(*, root: Any, session_id: Any, session_context: Any, attempt_id
         try:
             temp = _write_temp(records_dir, payload, temp_name)
             os.link(str(temp), str(final))
-            os.unlink(str(temp))
+            try:
+                os.unlink(str(temp))
+            except OSError:
+                pass  # the canonical link is already committed; temp cleanup is best-effort
             temp = None
             try:
                 _fsync_dir(records_dir)
@@ -376,7 +384,8 @@ def write_record(*, root: Any, session_id: Any, session_context: Any, attempt_id
 
     mirror_ok = _append_mirror(Path(root), envelope["record"])
     if not mirror_ok:
-        COUNTERS["mirrorFailed"] += 1
+        with _STATE_LOCK:
+            COUNTERS["mirrorFailed"] += 1
         _note("written", "mirror_failed", envelope["record_id"])
     return _terminal(WriteResult(outcome="written", record_id=envelope["record_id"],
                                  mirror_failed=not mirror_ok))
