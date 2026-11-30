@@ -247,6 +247,40 @@ class TestVerifier:
         assert recovery["schema"] == ab.RECOVERY_RESULT_SCHEMA
         assert recovery["recovery_id"].startswith("sha256:")
 
+    def test_quarantine_reuses_pending_marker_and_conflicts_on_different_reason(self, tmp_path):
+        _setup(tmp_path)
+        orphan = "b" * 64
+        base = tmp_path / "ctxvm-shadow"
+        (base / "receipts").mkdir(parents=True, exist_ok=True)
+        temp = base / "receipts" / f".receipt-{orphan}-1123456789abcdef.tmp"
+        temp.write_bytes(b"{}")
+        artifact_id = ab._digest(str(Path("ctxvm-shadow/receipts") / temp.name))
+        artifact_hex = ab._hex(artifact_id)
+        qdir = base / "quarantine"
+        qdir.mkdir(parents=True, exist_ok=True)
+        pending = {
+            "schema": "ctxvm-quarantine-pending/v1",
+            "artifact_id": artifact_id,
+            "target_name_hash": ab._digest(temp.name),
+            "reason": "orphan_temp",
+            "quarantined_at": "2026-11-30T00:00:00.000Z",
+            "operator_id_hash": ab._digest("ctxvm-recovery/v1"),
+        }
+        (qdir / f"{artifact_hex}.pending.json").write_bytes(ab._stored(pending))
+        same = ab.quarantine_temp(tmp_path, temp, "orphan_temp")
+        assert same["status"] == "quarantined"
+        assert same["quarantined_at"] == "2026-11-30T00:00:00.000Z"
+        # different reason against existing pending -> structured conflict, not BundleError
+        temp2 = base / "receipts" / f".receipt-{'d'*64}-1123456789abcdef.tmp"
+        temp2.write_bytes(b"{}")
+        aid2 = ab._digest(str(Path("ctxvm-shadow/receipts") / temp2.name))
+        ahex2 = ab._hex(aid2)
+        pending2 = dict(pending, artifact_id=aid2, target_name_hash=ab._digest(temp2.name))
+        (qdir / f"{ahex2}.pending.json").write_bytes(ab._stored(pending2))
+        diff = ab.quarantine_temp(tmp_path, temp2, "invalid_temp")
+        assert diff["status"] == "failed"
+        assert any(e["code"] == "quarantine_conflict" for e in diff["errors"])
+
 
     def test_review_regressions(self, tmp_path):
         _, _, frozen, bundle = _setup(tmp_path)

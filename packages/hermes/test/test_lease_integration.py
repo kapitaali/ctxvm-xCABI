@@ -90,7 +90,7 @@ def test_quarantine_rejects_live_owner_and_host_quiescent():
     temp.write_text("{}", encoding="utf-8")
     alive = ab.quarantine_temp(root, temp, "orphan_temp", owner_dead=_owner_proof("alive"))
     assert alive["status"] == "failed"
-    assert any(error["code"] == "live_attempt" for error in alive["errors"])
+    assert any(error["code"] in {"live_attempt", "owner_alive"} for error in alive["errors"])
     forbidden = ab.quarantine_temp(root, temp, "orphan_temp", host_quiescent=True)
     assert forbidden["status"] == "failed"
 

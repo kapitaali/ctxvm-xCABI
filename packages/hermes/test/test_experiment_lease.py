@@ -370,3 +370,33 @@ def test_quiescence_rejects_partial_intent(tmp_path):
     q = el.prove_quiescence(tmp_path, partial)
     assert not q.proved
     assert q.reason == "intent_schema"
+
+
+def test_unreadable_authoritative_audit_fails_closed(tmp_path):
+    """Authoritative audit unreadable must not allow quiescence from materialized cache."""
+    import os, stat
+    from live import experiment_lease as el
+    if os.geteuid() == 0:
+        pytest.skip("chmod 000 does not block root reads")
+    el.issue_lease(tmp_path, run_id=RUN, profile_id="w8-shadow",
+                   owner_instance_id=OWNER, fencing_token=1,
+                   issued_at=ISSUED, expires_at=EXPIRES)
+    base = tmp_path / "ctxvm-shadow" / "leases"
+    audit = base / (RUN.split(":")[1] + ".transitions.jsonl")
+    current = base / (RUN.split(":")[1] + ".json")
+    current.write_text(current.read_text().replace('"active"', '"released"'))
+    audit.chmod(0o000)
+    try:
+        with pytest.raises(el.LeaseError):
+            el.get_lease(tmp_path, RUN)
+        intent = {
+            "schema": "ctxvm-attempt-intent/v1", "attempt_id": ATTEMPT,
+            "run_id": RUN, "owner_instance_id": OWNER, "attempt": 1,
+            "shape": "read-once-pressure", "started_at": ISSUED,
+            "profile_id": "w8-shadow", "fencing_token": 1,
+        }
+        q = el.prove_quiescence(tmp_path, intent)
+        assert not q.proved
+        assert q.reason == "io_error"
+    finally:
+        audit.chmod(stat.S_IRUSR | stat.S_IWUSR)

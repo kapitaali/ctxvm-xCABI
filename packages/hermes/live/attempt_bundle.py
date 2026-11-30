@@ -102,6 +102,8 @@ _ERROR_CODES = {
     "bundle_link_missing", "bundle_link_mismatch", "bundle_conflict", "receipt_missing",
     "reconciliation_mismatch", "live_attempt", "unresolved_temp", "quarantine_path",
     "quarantine_pending", "quarantine_conflict", "quarantine_io",
+    "owner_proof_invalid", "owner_proof_missing", "owner_alive", "lease_active",
+    "lease_mismatch", "lease_terminal",
     "public_source_mismatch", "public_projection_mismatch", "public_schema",
     "public_forbidden_field", "public_digest",
 }
@@ -1742,14 +1744,72 @@ def quarantine_temp(store_root: Any, temp_path: Any, reason: str,
         if qfd is None:
             return fail("quarantine_conflict")
         try:
-            pending = {"schema": "ctxvm-quarantine-pending/v1", "artifact_id": artifact_id,
-                       "target_name_hash": _digest(source.name), "reason": reason,
-                       "quarantined_at": _now(), "operator_id_hash": _digest("ctxvm-recovery/v1")}
-            _publish_marker(quarantine, f"{artifact_hex}.pending.json", pending, temp_prefix=f"pending-{artifact_hex}")
+            pending_path = quarantine / f"{artifact_hex}.pending.json"
+            operator_id_hash = _digest("ctxvm-recovery/v1")
+            target_name_hash = _digest(source.name)
+            if pending_path.is_file():
+                try:
+                    existing_pending = _read_json(pending_path, reason="quarantine_conflict")
+                except BundleError:
+                    return fail("quarantine_conflict")
+                if (existing_pending.get("schema") != "ctxvm-quarantine-pending/v1"
+                        or existing_pending.get("artifact_id") != artifact_id
+                        or existing_pending.get("target_name_hash") != target_name_hash
+                        or existing_pending.get("operator_id_hash") != operator_id_hash
+                        or existing_pending.get("reason") not in _QUARANTINE_REASONS
+                        or not isinstance(existing_pending.get("quarantined_at"), str)):
+                    return fail("quarantine_conflict")
+                if existing_pending.get("reason") != reason:
+                    return fail("quarantine_conflict")
+                pending = {k: existing_pending[k] for k in (
+                    "schema", "artifact_id", "target_name_hash", "reason",
+                    "quarantined_at", "operator_id_hash")}
+            else:
+                pending = {"schema": "ctxvm-quarantine-pending/v1", "artifact_id": artifact_id,
+                           "target_name_hash": target_name_hash, "reason": reason,
+                           "quarantined_at": _now(), "operator_id_hash": operator_id_hash}
+                try:
+                    _publish_marker(quarantine, f"{artifact_hex}.pending.json", pending,
+                                    temp_prefix=f"pending-{artifact_hex}")
+                except BundleError as exc:
+                    return fail("quarantine_conflict" if exc.reason == "quarantine_conflict" else "quarantine_io")
             target_dir = quarantine / artifact_hex
             target_dir.mkdir(mode=0o700, exist_ok=True)
             target = target_dir / source.name
+            marker = {"schema": "ctxvm-quarantine-marker/v1", "artifact_id": artifact_id,
+                      "original_name_hash": _digest(source.name), "reason": reason,
+                      "quarantined_at": pending["quarantined_at"],
+                      "operator_id_hash": pending["operator_id_hash"]}
+            final_marker_path = quarantine / f"{artifact_hex}.json"
+            if not source.exists():
+                if target.exists() and final_marker_path.is_file():
+                    try:
+                        existing_marker = _read_json(final_marker_path, reason="quarantine_conflict")
+                    except BundleError:
+                        return fail("quarantine_conflict")
+                    if existing_marker == marker:
+                        return {
+                            "schema": QUARANTINE_RESULT_SCHEMA, "artifact_id": artifact_id,
+                            "status": "quarantined", "quarantined_at": pending["quarantined_at"],
+                            "errors": [], "warnings": [],
+                        }
+                return fail("quarantine_io")
             if target.exists():
+                try:
+                    existing_marker = _read_json(final_marker_path, reason="quarantine_conflict") if final_marker_path.is_file() else None
+                except BundleError:
+                    existing_marker = None
+                if existing_marker == marker:
+                    try:
+                        os.unlink(str(source))
+                        _fsync_dir(source.parent)
+                    except OSError:
+                        pass
+                    return {
+                        "schema": QUARANTINE_RESULT_SCHEMA, "artifact_id": artifact_id,
+                        "status": "quarantined", "quarantined_at": pending["quarantined_at"],
+                        "errors": [], "warnings": [],
+                    }
                 return fail("quarantine_conflict")
             try:
                 fd_src = os.open(str(source), os.O_RDONLY)
@@ -1764,12 +1824,15 @@ def quarantine_temp(store_root: Any, temp_path: Any, reason: str,
                 os.unlink(str(source))
             except OSError:
                 return fail("quarantine_io")
+            try:
+                _fsync_dir(source.parent)
+            except OSError:
+                pass
             _fsync_dir(target_dir)
-            marker = {"schema": "ctxvm-quarantine-marker/v1", "artifact_id": artifact_id,
-                      "original_name_hash": _digest(source.name), "reason": reason,
-                      "quarantined_at": pending["quarantined_at"],
-                      "operator_id_hash": pending["operator_id_hash"]}
-            _publish_marker(quarantine, f"{artifact_hex}.json", marker, temp_prefix=f"marker-{artifact_hex}")
+            try:
+                _publish_marker(quarantine, f"{artifact_hex}.json", marker, temp_prefix=f"marker-{artifact_hex}")
+            except BundleError as exc:
+                return fail("quarantine_conflict" if exc.reason == "quarantine_conflict" else "quarantine_io")
             _fsync_dir(quarantine)
         finally:
             _unlock_fd(qfd)
@@ -1778,7 +1841,7 @@ def quarantine_temp(store_root: Any, temp_path: Any, reason: str,
         _unlock_fd(intent_lock)
     return {
         "schema": QUARANTINE_RESULT_SCHEMA, "artifact_id": artifact_id,
-        "status": "quarantined", "quarantined_at": _now(), "errors": [], "warnings": [],
+        "status": "quarantined", "quarantined_at": pending["quarantined_at"], "errors": [], "warnings": [],
     }
 
 

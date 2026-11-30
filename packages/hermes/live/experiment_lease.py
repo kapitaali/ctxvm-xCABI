@@ -211,8 +211,10 @@ def _read_json_strict(path: Path) -> Any:
 def _audit_lines(path: Path) -> List[dict]:
     try:
         raw = path.read_text(encoding="utf-8")
-    except OSError:
+    except FileNotFoundError:
         return []
+    except OSError as exc:
+        raise LeaseError("io_error") from exc
     entries = []
     for line in raw.splitlines():
         if not line:
