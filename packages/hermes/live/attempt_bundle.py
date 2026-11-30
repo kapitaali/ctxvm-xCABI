@@ -1989,6 +1989,47 @@ def recover_store(store_root: Any, *, checkers: Optional[Mapping[str, Checker]] 
                             errors.append(_error("io_error", str(link_path.relative_to(base)), "bundle_linked"))
                     t.unlink(missing_ok=True)
 
+    # D.6 steps 10-11: publish missing terminal admissions; compare existing admissions.
+    for attempt_dir in sorted([p for p in (base / "bundles").iterdir() if p.is_dir()]) if (base / "bundles").is_dir() else []:
+        for bdir in sorted([p for p in attempt_dir.iterdir() if p.is_dir()]):
+            try:
+                manifest = validate_manifest(_read_json(bdir / "manifest.json", reason="manifest_schema"))
+            except BundleError as exc:
+                errors.append(_error(exc.reason, str(bdir.relative_to(base)), "receipt_conflict"))
+                continue
+            bundle_id = manifest.get("bundle_id")
+            attempt_id = manifest.get("attempt_id")
+            if not isinstance(bundle_id, str) or not isinstance(attempt_id, str):
+                continue
+            ah = _hex(attempt_id)
+            link_path = base / "attempt-bundles" / f"{ah}.json"
+            receipt_path = base / "receipts" / f"{ah}.json"
+            if not link_path.is_file() or not receipt_path.is_file():
+                continue
+            admission_path = base / "admissions" / f"{_hex(bundle_id)}.json"
+            if admission_path.is_file():
+                try:
+                    existing = _read_json(admission_path, reason="io_error")
+                    core = {k: v for k, v in existing.items() if k not in ("admission_id", "verified_at")}
+                    expected_id = _digest(core)
+                    if existing.get("admission_id") != expected_id or existing.get("bundle_id") != bundle_id:
+                        errors.append(_error("receipt_conflict", str(admission_path.relative_to(base)), "receipt_conflict"))
+                except BundleError as exc:
+                    errors.append(_error(exc.reason, str(admission_path.relative_to(base)), "receipt_conflict"))
+                continue
+            try:
+                result = verify_bundle(bdir, root, checkers=checkers)
+            except BundleError as exc:
+                errors.append(_error(exc.reason, str(bdir.relative_to(base)), "receipt_conflict"))
+                continue
+            if result.get("status") not in ("pass", "fail"):
+                continue
+            try:
+                adm = record_admission(result, root)
+                add_action("admission_published", adm.get("admission_id", _digest({"bundle_id": bundle_id})))
+            except BundleError as exc:
+                errors.append(_error(exc.reason, str(admission_path.relative_to(base)), "receipt_conflict"))
+
     # Terminalize intents lacking receipts, only with lock.
     intents_dir = base / "attempts"
     receipts_dir = base / "receipts"

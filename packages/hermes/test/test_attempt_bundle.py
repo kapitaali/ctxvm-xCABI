@@ -296,3 +296,12 @@ class TestVerifier:
             assert False, "expected bundle_link_missing"
         except ab.BundleError as exc:
             assert exc.reason == "bundle_link_missing"
+
+    def test_recovery_publishes_missing_admission(self, tmp_path):
+        _, _, frozen, bundle = _setup(tmp_path)
+        adm = tmp_path / "ctxvm-shadow" / "admissions" / (ab._hex(frozen["bundle_id"]) + ".json")
+        if adm.exists():
+            adm.unlink()
+        res = ab.recover_store(str(tmp_path), checkers=PASS_CHECKERS)
+        assert adm.is_file()
+        assert any(a.get("kind") == "admission_published" for a in res.get("actions", []))

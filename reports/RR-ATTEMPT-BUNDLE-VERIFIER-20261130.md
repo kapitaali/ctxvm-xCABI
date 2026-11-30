@@ -114,3 +114,14 @@ fixture-manifest/prompt remain explicit non-failure skips for non-collector bund
 
 Verification after fix3: 17 targeted tests pass; full Hermes plugin 383 passed, 7 skipped, 15 subtests.
 No live-path wiring, sync, restart, live call, corpus growth, publication, or push.
+
+## 9. Fix4 - D.6 admission recovery (2026-11-30)
+
+External review on dbde226/fbbcc33 found recovery missing D.6 steps 10-11. Fix4 adds recovery admission
+publication/comparison: for linked bundles with durable written receipt and no admission, recovery computes
+`verify_bundle(..., checkers=...)`; terminal pass/fail results are persisted via `record_admission`; existing
+admissions are validated for `admission_id`/core consistency. Added regression
+`test_recovery_publishes_missing_admission`.
+
+Verification after fix4: 18 targeted tests pass; full Hermes plugin 391 passed, 15 subtests. No live-path
+wiring, sync, restart, live call, corpus growth, publication, or push.
