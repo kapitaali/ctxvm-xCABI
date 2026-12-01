@@ -23,12 +23,14 @@ from typing import Any, Callable, Dict, Mapping, Optional, Sequence
 try:  # package import first: share registries with the adapter
     from live import canonical_store as _cs
     from live import experiment_lease as _lease
+    from live import host_capability as _host_capability
     from live import intent_contract as _intent_contract
     from live import session_context as _sc
     from live.shadow_schema import SCHEMA as SHADOW_SCHEMA, validate_record as validate_shadow
 except ImportError:  # flat fallback
     import canonical_store as _cs  # type: ignore[no-redef]
     import experiment_lease as _lease  # type: ignore[no-redef]
+    import host_capability as _host_capability  # type: ignore[no-redef]
     import intent_contract as _intent_contract  # type: ignore[no-redef]
     import session_context as _sc  # type: ignore[no-redef]
     from shadow_schema import SCHEMA as SHADOW_SCHEMA  # type: ignore[no-redef]
@@ -68,6 +70,7 @@ _GIT_BUILD = re.compile(r"^git:[0-9a-f]{40}$")
 _SHAPES = _intent_contract.INTENT_SHAPES
 _OUTCOMES = {"not_invoked", "unbound", "rejected", "written"}
 _REJECTIONS = {
+    "host_capability_missing", "host_capability_placeholder", "host_capability_schema",
     "writer_lock_busy", "invalid_session_context", "stale_generation", "lease_missing",
     "lease_stale", "page_key_missing", "page_id_collision", "shadow_schema", "bundle_freeze",
     "preflight", "auth_model", "model_provider", "route_mismatch", "io_error", "interrupted",
@@ -95,6 +98,7 @@ _COUNT_KEYS = (
 )
 _TIMING_KEYS = ("preflight_ms", "attempt_ms", "freeze_ms", "total_ms")
 _ERROR_CODES = {
+    "host_capability_missing", "host_capability_placeholder", "host_capability_schema",
     "usage", "io_error", "unsupported_version", "incomplete_staging", "manifest_schema",
     "manifest_digest", "member_missing", "member_digest", "trace_schema", "replay_divergence",
     "coverage_mismatch", "shadow_schema", "session_purity", "session_context_schema",
@@ -517,20 +521,41 @@ def validate_route_proof(value: Any) -> Dict[str, Any]:
 
 def validate_effective_config(value: Any) -> Dict[str, Any]:
     top = {"schema", "session_context_hash", "values", "ordered_values", "effective_config_hash"}
-    if not isinstance(value, dict) or set(value) != top or \
-            value.get("schema") != "ctxvm-effective-config/v1":
+    if not isinstance(value, dict) or set(value) != top:
         raise BundleError("config_hash")
     if not isinstance(value.get("session_context_hash"), str) or not _DIGEST64.fullmatch(value["session_context_hash"]):
         raise BundleError("config_hash")
     values, ordered = value.get("values"), value.get("ordered_values")
-    if not isinstance(values, dict) or not isinstance(ordered, list) or len(ordered) != 16:
+    if not isinstance(values, dict) or not isinstance(ordered, list):
         raise BundleError("config_hash")
-    expected_order = [
-        "session_context_schema", "host_capability_schema", "resolver_version", "host_build",
-        "plugin_version", "profile_id", "engine", "budget_tokens", "selection_mode",
-        "shadow_selection", "stub_mode", "trace_dir_id", "hook_timeout_ms",
-        "hook_dispatch_mode", "fallback_provider_digest", "fallback_model_digest",
-    ]
+    if value.get("schema") == "ctxvm-effective-config/v1":
+        if len(ordered) != 16:
+            raise BundleError("config_hash")
+        expected_order = [
+            "session_context_schema", "host_capability_schema", "resolver_version", "host_build",
+            "plugin_version", "profile_id", "engine", "budget_tokens", "selection_mode",
+            "shadow_selection", "stub_mode", "trace_dir_id", "hook_timeout_ms",
+            "hook_dispatch_mode", "fallback_provider_digest", "fallback_model_digest",
+        ]
+    elif value.get("schema") == "ctxvm-effective-config/v2":
+        if len(ordered) != 19:
+            raise BundleError("config_hash")
+        expected_order = [
+            "session_context_schema", "host_capability_schema",
+            "host_capability_snapshot_schema", "snapshot_digest", "source",
+            "resolver_version", "host_build", "plugin_version", "profile_id", "engine",
+            "budget_tokens", "selection_mode", "shadow_selection", "stub_mode", "trace_dir_id",
+            "hook_timeout_ms", "hook_dispatch_mode", "fallback_provider_digest",
+            "fallback_model_digest",
+        ]
+        if values.get("host_capability_snapshot_schema") != "ctxvm-host-capability-snapshot/v1":
+            raise BundleError("host_capability_schema")
+        if values.get("source") not in ("snapshot", "placeholder"):
+            raise BundleError("host_capability_schema")
+        if not isinstance(values.get("snapshot_digest"), str) or not _DIGEST64.fullmatch(values["snapshot_digest"]):
+            raise BundleError("host_capability_schema")
+    else:
+        raise BundleError("config_hash")
     if set(values) != set(expected_order):
         raise BundleError("config_hash")
     if ordered != [values[name] for name in expected_order]:
@@ -1012,6 +1037,30 @@ def freeze_bundle(*, store_root: Any, attempt_id: Any, receipt: Any,
         raise BundleError(exc.reason) if isinstance(exc, BundleError) else BundleError("config_hash")
     if config.get("session_context_hash") != context_hash:
         raise BundleError("config_hash")
+    if config.get("schema") == "ctxvm-effective-config/v2":
+        values = config["values"]
+        snapshot_raw = prepared.get("host-capability-snapshot.json")
+        if manifest_core["experiment"] and values["source"] != "snapshot":
+            raise BundleError("host_capability_placeholder")
+        if manifest_core["experiment"] and snapshot_raw is None:
+            raise BundleError("host_capability_missing")
+        if snapshot_raw is not None:
+            try:
+                snapshot = _host_capability.validate_snapshot(
+                    json.loads(snapshot_raw.decode("utf-8")))
+            except Exception:
+                raise BundleError("host_capability_schema") from None
+            if _host_capability.snapshot_digest(snapshot) != values["snapshot_digest"]:
+                raise BundleError("host_capability_schema")
+            for field in ("host_build", "plugin_version", "resolver_version", "hook_timeout_ms",
+                          "hook_dispatch_mode", "trace_dir_id"):
+                expected = values.get(field)
+                if field in ("plugin_version", "resolver_version"):
+                    expected = values.get(field)
+                if snapshot.get(field) != expected:
+                    raise BundleError("host_capability_schema")
+    elif manifest_core["experiment"]:
+        raise BundleError("host_capability_missing")
     # records
     record_count = 0
     for name, raw in prepared.items():

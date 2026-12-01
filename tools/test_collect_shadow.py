@@ -40,7 +40,7 @@ def write_plugin(home: Path, version: str = VERSION) -> None:
     src_live = ROOT / "packages" / "hermes" / "live"
     for name in ("profile_policy.py", "collector_lifecycle.py", "attempt_bundle.py",
                  "canonical_store.py", "session_context.py", "experiment_lease.py",
-                 "intent_contract.py",
+                 "intent_contract.py", "host_capability.py",
                  "shadow_schema.py", "page_key.py", "context_engine.py"):
         src = src_live / name
         if src.exists():

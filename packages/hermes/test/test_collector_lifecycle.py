@@ -17,6 +17,7 @@ import canonical_store as cs  # noqa: E402
 import collector_lifecycle as cl  # noqa: E402
 import context_engine as ce  # noqa: E402
 import experiment_lease as el  # noqa: E402
+import host_capability as hc  # noqa: E402
 import session_context as sc  # noqa: E402
 from shadow_schema import SCHEMA as SHADOW_SCHEMA  # noqa: E402
 
@@ -36,11 +37,18 @@ RUN = "sha256:" + "2" * 32
 ATTEMPT = "sha256:" + "3" * 64
 CONFIG_HASH = "sha256:" + "0" * 64
 HOST = "git:" + "a" * 40
+TRACE_ID = "sha256:" + "b" * 64
+SNAPSHOT = hc.build_snapshot(collected_at="2026-11-30T00:00:00.000Z", host_build=HOST,
+                             plugin_version="0.13.51", resolver_version="1.0.0",
+                             hook_timeout_ms=30000, hook_dispatch_mode="bounded_worker",
+                             trace_dir_id=TRACE_ID)
+SNAPSHOT_DIGEST = hc.snapshot_digest(SNAPSHOT)
 
 
 def _ctx(run_id=RUN, fencing=1, profile="w8-shadow", session_id="collector-sess"):
-    vals = ["ctxvm-session-context/v1","ctxvm-host-capabilities/v1","1.0.0",HOST,"0.13.51",
-            profile,"compressor",24000,"fresh",True,"off","sha256:"+("b"*64),30000,"bounded_worker",None,None]
+    vals = ["ctxvm-session-context/v1","ctxvm-host-capabilities/v1","ctxvm-host-capability-snapshot/v1",
+            SNAPSHOT_DIGEST,"snapshot","1.0.0",HOST,"0.13.51",profile,"compressor",24000,"fresh",True,
+            "off",TRACE_ID,30000,"bounded_worker",None,None]
     return sc.canonical_session_context({
         "schema": sc.SESSION_CONTEXT_SCHEMA, "session_id": session_id, "profile_id": profile,
         "run_id": run_id, "generation": 1, "fencing_token": fencing,
@@ -87,16 +95,20 @@ def _members(ctx, lease_proof=None):
             "requested_model":"m","observed_model":"m","requested_provider":"p","observed_provider":"p",
             "source":"runner_receipt","exact_match":True,"fallback_active":False,"host_build":HOST,
             "plugin_version":"0.13.51","lease_proof":lease_proof}, sort_keys=True)+"\n").encode(),
-        "effective-config.json": (json.dumps({"schema":"ctxvm-effective-config/v1","session_context_hash":ch,
+        "effective-config.json": (json.dumps({"schema":"ctxvm-effective-config/v2","session_context_hash":ch,
             "values":{"session_context_schema":sc.SESSION_CONTEXT_SCHEMA,"host_capability_schema":"ctxvm-host-capabilities/v1",
+                      "host_capability_snapshot_schema":hc.SNAPSHOT_SCHEMA,"snapshot_digest":SNAPSHOT_DIGEST,"source":"snapshot",
                       "resolver_version":"1.0.0","host_build":HOST,"plugin_version":"0.13.51","profile_id":ctx["profile_id"],
                       "engine":"compressor","budget_tokens":24000,"selection_mode":"fresh","shadow_selection":True,
-                      "stub_mode":"off","trace_dir_id":"sha256:"+("b"*64),"hook_timeout_ms":30000,"hook_dispatch_mode":"bounded_worker",
+                      "stub_mode":"off","trace_dir_id":TRACE_ID,"hook_timeout_ms":30000,"hook_dispatch_mode":"bounded_worker",
                       "fallback_provider_digest":None,"fallback_model_digest":None},
-            "ordered_values":["ctxvm-session-context/v1","ctxvm-host-capabilities/v1","1.0.0",HOST,"0.13.51",ctx["profile_id"],
-                              "compressor",24000,"fresh",True,"off","sha256:"+("b"*64),30000,"bounded_worker",None,None],
-            "effective_config_hash":sc.digest(["ctxvm-session-context/v1","ctxvm-host-capabilities/v1","1.0.0",HOST,"0.13.51",ctx["profile_id"],
-                              "compressor",24000,"fresh",True,"off","sha256:"+("b"*64),30000,"bounded_worker",None,None])}, sort_keys=True)+"\n").encode(),
+            "ordered_values":["ctxvm-session-context/v1","ctxvm-host-capabilities/v1","ctxvm-host-capability-snapshot/v1",
+                              SNAPSHOT_DIGEST,"snapshot","1.0.0",HOST,"0.13.51",ctx["profile_id"],"compressor",24000,
+                              "fresh",True,"off",TRACE_ID,30000,"bounded_worker",None,None],
+            "effective_config_hash":sc.digest(["ctxvm-session-context/v1","ctxvm-host-capabilities/v1","ctxvm-host-capability-snapshot/v1",
+                              SNAPSHOT_DIGEST,"snapshot","1.0.0",HOST,"0.13.51",ctx["profile_id"],"compressor",24000,
+                              "fresh",True,"off",TRACE_ID,30000,"bounded_worker",None,None])}, sort_keys=True)+"\n").encode(),
+        "host-capability-snapshot.json": (json.dumps(SNAPSHOT, sort_keys=True)+"\n").encode(),
     }
 
 
@@ -372,3 +384,45 @@ def test_recover_store_promotes_orphan_non_written_receipt_temp(tmp_path):
     assert final.exists()
     result2 = ab.recover_store(tmp_path)
     assert result2["schema"] == ab.RECOVERY_RESULT_SCHEMA
+
+
+def _mutate_capability(members, source, drop_snapshot):
+    members = dict(members)
+    cfg = json.loads(members["effective-config.json"].decode("utf-8"))
+    cfg["values"]["source"] = source
+    cfg["ordered_values"][4] = source
+    cfg["effective_config_hash"] = sc.digest(cfg["ordered_values"])
+    members["effective-config.json"] = (json.dumps(cfg, sort_keys=True) + "\n").encode()
+    if drop_snapshot:
+        members.pop("host-capability-snapshot.json", None)
+    return members
+
+
+def test_experiment_requires_snapshot_source(tmp_path):
+    _lease(tmp_path)
+    ctx = _ctx()
+    intent = _intent()
+    sr = cl.start_attempt(tmp_path, intent)
+    receipt = _receipt(intent["attempt_id"], outcome="written")
+    lease_proof = {"run_id": RUN, "owner_instance_id": OWNER, "fencing_token": 1,
+                   "verified_at": "2026-11-30T00:00:01.000Z", "host_build": HOST,
+                   "status_at_verification": "active"}
+    members = _mutate_capability(_members(ctx, lease_proof=lease_proof), "placeholder", True)
+    fin = cl.finish_attempt(tmp_path, receipt=receipt, session_context=ctx, lock_fd=sr.lock_fd,
+                            records=[_shadow_record()], members=members, checkers=PASS)
+    assert fin.outcome == "rejected" and fin.reason == "host_capability_placeholder"
+
+
+def test_experiment_requires_snapshot_member(tmp_path):
+    _lease(tmp_path)
+    ctx = _ctx()
+    intent = _intent()
+    sr = cl.start_attempt(tmp_path, intent)
+    receipt = _receipt(intent["attempt_id"], outcome="written")
+    lease_proof = {"run_id": RUN, "owner_instance_id": OWNER, "fencing_token": 1,
+                   "verified_at": "2026-11-30T00:00:01.000Z", "host_build": HOST,
+                   "status_at_verification": "active"}
+    members = _mutate_capability(_members(ctx, lease_proof=lease_proof), "snapshot", True)
+    fin = cl.finish_attempt(tmp_path, receipt=receipt, session_context=ctx, lock_fd=sr.lock_fd,
+                            records=[_shadow_record()], members=members, checkers=PASS)
+    assert fin.outcome == "rejected" and fin.reason == "host_capability_missing"

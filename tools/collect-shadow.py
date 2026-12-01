@@ -75,6 +75,7 @@ class Config:
     store_root: Optional[Path] = None
     lease: Optional[str] = None
     owner_proof: Optional[Path] = None
+    host_capability_snapshot: Optional[Path] = None
 
 
 Runner = Callable[..., subprocess.CompletedProcess[str]]
@@ -514,7 +515,8 @@ class Collector:
         import session_context as sc  # type: ignore
         import canonical_store as cs  # type: ignore
         import experiment_lease as el  # type: ignore
-        self._live = {"cl": cl, "ab": ab, "sc": sc, "cs": cs, "el": el}
+        import host_capability as hc  # type: ignore
+        self._live = {"cl": cl, "ab": ab, "sc": sc, "cs": cs, "el": el, "hc": hc}
         return self._live
 
     def _store_root(self) -> Path:
@@ -785,7 +787,8 @@ class Collector:
         lease_id = cfg.lease
         generation = 1
         fencing = None
-        if lease_id and self._host_build() == PLACEHOLDER_HOST_BUILD:
+        capability, source = self._host_capability()
+        if lease_id and source != "snapshot":
             raise PreflightError("host_capability_placeholder")
         if lease_id:
             lease = live["el"].get_lease(self._store_root(), lease_id)
@@ -815,16 +818,44 @@ class Collector:
         """Explicit placeholder until a validated capability snapshot is supplied."""
         return PLACEHOLDER_HOST_BUILD
 
+    def _host_capability(self):
+        """A validated snapshot, or an explicit placeholder with source=placeholder."""
+        live = self._live_mods()
+        sc = live["sc"]
+        hc = live["hc"]
+        cfg = self.config
+        if cfg.host_capability_snapshot is not None:
+            try:
+                value = sc.load_json_strict(cfg.host_capability_snapshot.read_text(encoding="utf-8"))
+                snapshot = hc.validate_snapshot(value)
+            except (OSError, ValueError, hc.SnapshotError):
+                raise PreflightError("host_capability_schema") from None
+            return snapshot, "snapshot"
+        try:
+            snapshot = hc.build_snapshot(
+                collected_at=_utc(), host_build=self._host_build(),
+                plugin_version=self._collector_plugin_version(), resolver_version="1.0.0",
+                hook_timeout_ms=30000, hook_dispatch_mode="bounded_worker",
+                trace_dir_id=sc.digest(str(cfg.trace_dir.resolve())),
+            )
+        except (ValueError, hc.SnapshotError):
+            raise PreflightError("host_capability_schema") from None
+        return snapshot, "placeholder"
+
     def _effective_config_values(self, profile: str = "w8-shadow") -> List[Any]:
         cfg = self.config
         live = self._live_mods()
         sc = live["sc"]
         trace_dir_id = sc.digest(str(cfg.trace_dir.resolve()))
+        capability, source = self._host_capability()
         return [
             "ctxvm-session-context/v1",
             "ctxvm-host-capabilities/v1",
+            "ctxvm-host-capability-snapshot/v1",
+            sc.digest(capability),
+            source,
             "1.0.0",
-            self._host_build(),
+            capability["host_build"],
             self._collector_plugin_version(),
             profile,
             "compressor",
@@ -833,8 +864,8 @@ class Collector:
             True,
             "off",
             trace_dir_id,
-            30000,
-            "bounded_worker",
+            capability["hook_timeout_ms"],
+            capability["hook_dispatch_mode"],
             None,
             None,
         ]
@@ -842,13 +873,15 @@ class Collector:
     def _effective_config(self, context_hash: str) -> Dict[str, Any]:
         live = self._live_mods()
         sc = live["sc"]
-        names = ["session_context_schema", "host_capability_schema", "resolver_version", "host_build",
-                 "plugin_version", "profile_id", "engine", "budget_tokens", "selection_mode",
-                 "shadow_selection", "stub_mode", "trace_dir_id", "hook_timeout_ms",
-                 "hook_dispatch_mode", "fallback_provider_digest", "fallback_model_digest"]
+        names = ["session_context_schema", "host_capability_schema",
+                 "host_capability_snapshot_schema", "snapshot_digest", "source",
+                 "resolver_version", "host_build", "plugin_version", "profile_id", "engine",
+                 "budget_tokens", "selection_mode", "shadow_selection", "stub_mode",
+                 "trace_dir_id", "hook_timeout_ms", "hook_dispatch_mode",
+                 "fallback_provider_digest", "fallback_model_digest"]
         ordered = self._effective_config_values()
         return {
-            "schema": "ctxvm-effective-config/v1",
+            "schema": "ctxvm-effective-config/v2",
             "session_context_hash": context_hash,
             "values": {name: ordered[i] for i, name in enumerate(names)},
             "ordered_values": ordered,
@@ -1273,6 +1306,8 @@ class Collector:
                     "shadow-delta.jsonl": _jsonl(canon_records).encode(),
                     "route-proof.json": (json.dumps(route_proof, indent=2, sort_keys=True) + "\n").encode(),
                     "effective-config.json": (json.dumps(effective_config, indent=2, sort_keys=True) + "\n").encode(),
+                    "host-capability-snapshot.json": (
+                        json.dumps(self._host_capability()[0], indent=2, sort_keys=True) + "\n").encode(),
                 }
                 # provide checkers: gate results are our oracles
                 gate_rc = {g["name"]: g["rc"] for g in gates}
@@ -1730,6 +1765,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--lease", default=None, help="experiment lease run id for Step 1 evidence")
     parser.add_argument("--owner-proof", type=Path, default=None,
                         help="ctxvm-owner-proof/v1 JSON for recovery/quarantine")
+    parser.add_argument("--host-capability-snapshot", type=Path, default=None,
+                        help="ctxvm-host-capability-snapshot/v1 JSON")
     parser.add_argument("--reconcile", action="store_true",
                         help="reconcile the explicit Step 1 store and exit")
     return parser
@@ -1747,6 +1784,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         store_root=args.store_root.resolve() if args.store_root else None,
         lease=args.lease,
         owner_proof=args.owner_proof.resolve() if args.owner_proof else None,
+        host_capability_snapshot=(args.host_capability_snapshot.resolve()
+                                  if args.host_capability_snapshot else None),
     )
     try:
         if args.owner_proof and not args.reconcile:

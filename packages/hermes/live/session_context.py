@@ -52,6 +52,8 @@ __all__ = [
     "capability_hash",
     "parse_effective_config_values",
     "effective_config_hash",
+    "parse_effective_config_values_v2",
+    "effective_config_hash_v2",
     "build_capability_probe",
     "parse_capability_probe",
 ]
@@ -59,6 +61,8 @@ __all__ = [
 SESSION_CONTEXT_SCHEMA = "ctxvm-session-context/v1"
 HOST_CAPABILITIES_SCHEMA = "ctxvm-host-capabilities/v1"
 EFFECTIVE_CONFIG_SCHEMA = "ctxvm-effective-config/v1"
+EFFECTIVE_CONFIG_SCHEMA_V2 = "ctxvm-effective-config/v2"
+HOST_CAPABILITY_SNAPSHOT_SCHEMA = "ctxvm-host-capability-snapshot/v1"
 CAPABILITY_PROBE_SCHEMA = "ctxvm-host-capability-probe/v1"
 CONTRACT_VERSION = "1.0.0"
 RESOLVER_VERSION = "1.0.0"
@@ -74,6 +78,27 @@ PROBE_CHECK_IDS = (
     "select_context_session_id",
     "structured_status",
     "trace_dir_binding",
+)
+EFFECTIVE_CONFIG_FIELDS_V2 = (
+    "session_context_schema",
+    "host_capability_schema",
+    "host_capability_snapshot_schema",
+    "snapshot_digest",
+    "source",
+    "resolver_version",
+    "host_build",
+    "plugin_version",
+    "profile_id",
+    "engine",
+    "budget_tokens",
+    "selection_mode",
+    "shadow_selection",
+    "stub_mode",
+    "trace_dir_id",
+    "hook_timeout_ms",
+    "hook_dispatch_mode",
+    "fallback_provider_digest",
+    "fallback_model_digest",
 )
 EFFECTIVE_CONFIG_FIELDS = (
     "session_context_schema",
@@ -448,6 +473,77 @@ def effective_config_hash(values: Any) -> Optional[str]:
     if ordered is None:
         return None
     return digest([ordered[name] for name in EFFECTIVE_CONFIG_FIELDS])
+
+
+def parse_effective_config_values_v2(values: Any) -> Optional[Dict[str, Any]]:
+    """The 19 B.5 v2 values, validated and returned in their canonical order."""
+    if not isinstance(values, Mapping) or set(values.keys()) != set(EFFECTIVE_CONFIG_FIELDS_V2):
+        return None
+    ordered: Dict[str, Any] = {}
+    for name in EFFECTIVE_CONFIG_FIELDS_V2:
+        item = values.get(name)
+        if name == "session_context_schema":
+            if item != SESSION_CONTEXT_SCHEMA:
+                return None
+        elif name == "host_capability_schema":
+            if item != HOST_CAPABILITIES_SCHEMA:
+                return None
+        elif name == "host_capability_snapshot_schema":
+            if item != HOST_CAPABILITY_SNAPSHOT_SCHEMA:
+                return None
+        elif name in ("snapshot_digest", "trace_dir_id"):
+            if not isinstance(item, str) or not _HASH_RE.fullmatch(item):
+                return None
+        elif name == "source":
+            if item not in ("snapshot", "placeholder"):
+                return None
+        elif name == "resolver_version":
+            if not isinstance(item, str) or not _SEMVER_RE.fullmatch(item):
+                return None
+        elif name == "host_build":
+            if not isinstance(item, str) or not _HOST_BUILD_RE.fullmatch(item):
+                return None
+        elif name == "plugin_version":
+            if not isinstance(item, str) or not _SEMVER_RE.fullmatch(item):
+                return None
+        elif name == "profile_id":
+            if not isinstance(item, str) or normalize_context_id(item) != item:
+                return None
+        elif name == "engine":
+            if item not in ("compressor", "ctxvm"):
+                return None
+        elif name == "budget_tokens":
+            if isinstance(item, bool) or not isinstance(item, int) or not 1 <= item <= 2 ** 31 - 1:
+                return None
+        elif name == "selection_mode":
+            if item not in ("fresh", "stable"):
+                return None
+        elif name == "shadow_selection":
+            if not isinstance(item, bool):
+                return None
+        elif name == "stub_mode":
+            if item not in ("off", "recoverable"):
+                return None
+        elif name == "hook_timeout_ms":
+            if isinstance(item, bool) or not isinstance(item, int) or not 0 <= item <= 2 ** 31 - 1:
+                return None
+        elif name == "hook_dispatch_mode":
+            if item not in ("inline", "bounded_worker"):
+                return None
+        elif name in ("fallback_provider_digest", "fallback_model_digest"):
+            if item is not None and (not isinstance(item, str) or not _HASH_RE.fullmatch(item)):
+                return None
+        ordered[name] = item
+    if (ordered["hook_timeout_ms"] == 0) != (ordered["hook_dispatch_mode"] == "inline"):
+        return None
+    return ordered
+
+
+def effective_config_hash_v2(values: Any) -> Optional[str]:
+    ordered = parse_effective_config_values_v2(values)
+    if ordered is None:
+        return None
+    return digest([ordered[name] for name in EFFECTIVE_CONFIG_FIELDS_V2])
 
 
 def _probe_checks(checks: Any) -> Optional[List[Dict[str, str]]]:
