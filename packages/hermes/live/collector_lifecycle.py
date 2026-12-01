@@ -96,29 +96,16 @@ def mint_attempt_id(*, run_id: Any, attempt: Any, shape: Any) -> str:
 
 
 def _intent(value: Mapping[str, Any]) -> Dict[str, Any]:
-    required = {"schema", "attempt_id", "run_id", "owner_instance_id", "attempt", "shape",
-                "started_at", "profile_id", "fencing_token"}
-    if not isinstance(value, Mapping) or set(value.keys()) != required:
-        raise LifecycleError("intent_schema")
-    if value.get("schema") != INTENT_SCHEMA:
-        raise LifecycleError("intent_schema")
-    # Reuse the lease module's exact intent validation (normalized profile, digests, pairing).
     try:
-        _lease.check_quiescence  # noqa: B018 - presence check for the accepted validator
-        _lease._validate_intent(value)
-    except Exception as exc:  # noqa: BLE001 - any failure is a schema rejection
-        raise LifecycleError("intent_schema") from exc
-    shape = value.get("shape")
-    if shape not in SHAPES:
+        v = _ab.validate_intent(value)
+    except _ab.BundleError as exc:
+        raise LifecycleError(getattr(exc, "reason", "intent_schema"))
+    # Also run lease module's intent validator for any extra pairing rules it enforces.
+    try:
+        _lease._validate_intent(v)
+    except Exception as exc:  # noqa: BLE001
         raise LifecycleError("intent_schema")
-    run_id = value.get("run_id")
-    attempt = value.get("attempt")
-    attempt_id = value.get("attempt_id")
-    if run_id is not None:
-        expected = _sc.digest({"run_id": run_id, "attempt": attempt, "shape": shape})
-        if attempt_id != expected:
-            raise LifecycleError("intent_schema")
-    return dict(value)
+    return v
 
 
 def _read_strict(path: Path) -> Any:

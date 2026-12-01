@@ -350,3 +350,25 @@ def test_intent_shape_must_be_known(tmp_path):
     r = cl.publish_intent(tmp_path, bad)
     assert r.outcome == "rejected"
     assert r.reason == "intent_schema"
+
+
+def test_recover_store_promotes_orphan_non_written_receipt_temp(tmp_path):
+    _lease(tmp_path)
+    intent = _intent()
+    sr = cl.start_attempt(tmp_path, intent)
+    assert sr.outcome == "created"
+    el.release_attempt_lock(sr.lock_fd)
+    # close lease so recovery can promote without active-lease guard
+    el.transition_lease(tmp_path, RUN, "released", owner_instance_id=OWNER, fencing_token=1)
+    receipt = _receipt(intent["attempt_id"], outcome="rejected")
+    base = tmp_path / "ctxvm-shadow" / "receipts"
+    base.mkdir(parents=True, exist_ok=True)
+    attempt_hex = intent["attempt_id"].split(":")[1]
+    temp = base / f".receipt-{attempt_hex}-{'0'*16}.tmp"
+    temp.write_bytes(ab._stored(receipt))
+    result = ab.recover_store(tmp_path)
+    assert result["schema"] == ab.RECOVERY_RESULT_SCHEMA
+    final = base / f"{attempt_hex}.json"
+    assert final.exists()
+    result2 = ab.recover_store(tmp_path)
+    assert result2["schema"] == ab.RECOVERY_RESULT_SCHEMA
