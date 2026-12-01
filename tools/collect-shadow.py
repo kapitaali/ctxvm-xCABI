@@ -788,6 +788,10 @@ class Collector:
             lease = live["el"].get_lease(self._store_root(), lease_id)
             if lease is None:
                 raise PreflightError(f"lease missing: {lease_id}")
+            if lease.get("status") != "active":
+                raise PreflightError(f"lease not active: {lease_id}")
+            if lease.get("profile_id") != "w8-shadow":
+                raise PreflightError(f"lease profile mismatch: {lease_id}")
             fencing = lease.get("fencing_token")
         profile = "w8-shadow"
         # Effective config hash is computed from the 16 ordered values per B.5.
