@@ -13,8 +13,8 @@ No copy, gateway stop/start, restart, or live call was performed. Live use remai
 
 ## Why defer
 
-1. The 0.13.53 surface has not had a final independent acceptance for the complete tree state; the
-   live-use decision is still explicitly no.
+1. The 0.13.53 tree has now been independently accepted at HEAD `12c6344`, but acceptance of the tree
+   does not authorize sync/restart/live; the live-use decision remains explicitly no.
 2. Syncing/restarting changes the running gateway and invalidates the installed-version evidence used
    by the current capture baseline; that requires a separate owner authorization.
 3. The host H6 and telemetry/capture boundaries must remain unchanged during any sync decision.
@@ -31,3 +31,13 @@ A later approval must name and verify:
 - confirmation that no live model call, corpus growth, or publication occurs as part of the sync.
 
 Until then the installed copy stays `0.13.37` and the gateway stays as-is.
+
+## Tree acceptance update (2026-12-01)
+
+Independent review accepted the complete 0.13.53 tree at HEAD `12c6344`: version provenance,
+live-tree cleanliness, full CI, committed rehearsal, 450+15 Hermes tests, collector/verifier suites,
+node parity, handoff, hygiene, and all review closures intact. That review is an acceptance
+recommendation; owner ratification of the tree does not lift this deferral. Sync/restart/live still
+requires a separate owner authorization naming the accepted commit, rollback copy, exact
+stop/sync/start steps, post-start proofs, H6, snapshot source/digest, and unchanged
+telemetry/capture boundaries.
