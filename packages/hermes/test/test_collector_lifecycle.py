@@ -426,3 +426,109 @@ def test_experiment_requires_snapshot_member(tmp_path):
     fin = cl.finish_attempt(tmp_path, receipt=receipt, session_context=ctx, lock_fd=sr.lock_fd,
                             records=[_shadow_record()], members=members, checkers=PASS)
     assert fin.outcome == "rejected" and fin.reason == "host_capability_missing"
+
+
+def _receipt_temp(root, intent, receipt, nonce="0" * 16):
+    base = root / "ctxvm-shadow" / "receipts"
+    base.mkdir(parents=True, exist_ok=True)
+    attempt_hex = intent["attempt_id"].split(":")[1]
+    temp = base / f".receipt-{attempt_hex}-{nonce}.tmp"
+    temp.write_bytes(ab._stored(receipt))
+    return temp, base / f"{attempt_hex}.json"
+
+
+def test_recover_conflicting_receipt_temp_is_not_promoted(tmp_path):
+    _lease(tmp_path)
+    intent = _intent()
+    sr = cl.start_attempt(tmp_path, intent)
+    el.release_attempt_lock(sr.lock_fd)
+    el.transition_lease(tmp_path, RUN, "released", owner_instance_id=OWNER, fencing_token=1)
+    final = tmp_path / "ctxvm-shadow" / "receipts" / (intent["attempt_id"].split(":")[1] + ".json")
+    final.parent.mkdir(parents=True, exist_ok=True)
+    final.write_bytes(ab._stored(_receipt(intent["attempt_id"], outcome="not_invoked")))
+    temp, _ = _receipt_temp(tmp_path, intent, _receipt(intent["attempt_id"], outcome="rejected"))
+    result = ab.recover_store(tmp_path)
+    assert temp.exists()  # evidence not deleted on conflict
+    assert final.exists()
+    assert any(error["code"] == "receipt_conflict" for error in result["errors"])
+
+
+def test_recover_written_receipt_temp_is_not_promoted(tmp_path):
+    _lease(tmp_path)
+    intent = _intent()
+    sr = cl.start_attempt(tmp_path, intent)
+    el.release_attempt_lock(sr.lock_fd)
+    el.transition_lease(tmp_path, RUN, "released", owner_instance_id=OWNER, fencing_token=1)
+    temp, final = _receipt_temp(tmp_path, intent, _receipt(intent["attempt_id"], outcome="written"))
+    result = ab.recover_store(tmp_path)
+    assert temp.exists()
+    if final.exists():
+        assert json.loads(final.read_text())["outcome"] != "written"
+        assert final.read_bytes() != ab._stored(_receipt(intent["attempt_id"], outcome="written"))
+    assert any(error["code"] == "unresolved_temp" for error in result["errors"])
+
+
+def test_recover_unrecognized_temp_stays_unresolved(tmp_path):
+    _lease(tmp_path)
+    base = tmp_path / "ctxvm-shadow" / "receipts"
+    base.mkdir(parents=True, exist_ok=True)
+    temp = base / ".bogus.tmp"
+    temp.write_bytes(b"partial")
+    result = ab.recover_store(tmp_path)
+    assert temp.exists()
+    assert any(error["code"] == "unresolved_temp" for error in result["errors"])
+
+
+def test_recover_active_lease_without_owner_proof_refuses(tmp_path):
+    _lease(tmp_path)
+    intent = _intent()
+    sr = cl.start_attempt(tmp_path, intent)
+    el.release_attempt_lock(sr.lock_fd)
+    temp, final = _receipt_temp(tmp_path, intent, _receipt(intent["attempt_id"], outcome="rejected"))
+    result = ab.recover_store(tmp_path)
+    assert temp.exists() and not final.exists()
+    assert any(error["code"] in ("live_attempt", "lease_active") for error in result["errors"])
+
+
+def test_recover_promotion_is_idempotent_and_refuses_second_conflict(tmp_path):
+    _lease(tmp_path)
+    intent = _intent()
+    sr = cl.start_attempt(tmp_path, intent)
+    el.release_attempt_lock(sr.lock_fd)
+    el.transition_lease(tmp_path, RUN, "released", owner_instance_id=OWNER, fencing_token=1)
+    receipt = _receipt(intent["attempt_id"], outcome="rejected")
+    temp, final = _receipt_temp(tmp_path, intent, receipt)
+    first = ab.recover_store(tmp_path)
+    assert final.exists() and not temp.exists()
+    assert first["status"] in ("complete", "incomplete")
+    second = ab.recover_store(tmp_path)
+    assert second["status"] == first["status"]
+    assert second["errors"] == []
+    # A new temp with different bytes against the promoted final is a conflict, not an overwrite.
+    conflicting, _ = _receipt_temp(tmp_path, intent, _receipt(intent["attempt_id"], outcome="not_invoked"),
+                                   nonce="1" * 16)
+    third = ab.recover_store(tmp_path)
+    assert conflicting.exists() and final.read_bytes() == ab._stored(receipt)
+    assert any(error["code"] == "receipt_conflict" for error in third["errors"])
+
+
+def test_recover_bundle_staging_temp_is_unresolved(tmp_path):
+    _lease(tmp_path)
+    base = tmp_path / "ctxvm-shadow" / "bundles" / ("a" * 64)
+    base.mkdir(parents=True, exist_ok=True)
+    temp = base / ".staging-x.tmp"
+    temp.write_bytes(b"partial")
+    result = ab.recover_store(tmp_path)
+    assert temp.exists()
+    assert result["status"] == "incomplete"
+
+
+def test_recover_orphan_intent_temp_is_unresolved_not_deleted(tmp_path):
+    _lease(tmp_path)
+    base = tmp_path / "ctxvm-shadow" / "attempts"
+    base.mkdir(parents=True, exist_ok=True)
+    temp = base / (".attempt-" + ("a" * 64) + "-0123456789abcdef.tmp")
+    temp.write_bytes(b"partial-intent")
+    result = ab.recover_store(tmp_path)
+    assert temp.exists()
+    assert any(error["code"] == "unresolved_temp" for error in result["errors"])
