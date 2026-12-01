@@ -131,8 +131,8 @@ def test_intent_single_winner(tmp_path):
     assert r1.outcome == "created"
     r2 = cl.publish_intent(tmp_path, intent)
     assert r2.outcome == "already_started"
-    # conflict
-    bad = dict(intent, shape="dependency-chain")
+    # conflict: same attempt_id but different schema-valid body
+    bad = dict(intent, started_at="2026-11-30T00:00:02.000Z")
     r3 = cl.publish_intent(tmp_path, bad)
     assert r3.outcome == "conflict"
     el.release_attempt_lock(r1.lock_fd)
@@ -331,3 +331,22 @@ def test_reconcile_reports_written_without_admission(tmp_path):
     r2 = cl.reconcile(tmp_path)
     assert r1["schema"] == ab.RECONCILIATION_SCHEMA
     assert r1 == r2 or r1["errors"] == r2["errors"]
+
+
+def test_leased_intent_attempt_id_must_match_derivation(tmp_path):
+    _lease(tmp_path)
+    intent = _intent()
+    bad = dict(intent, attempt_id="sha256:" + "0" * 64)
+    r = cl.publish_intent(tmp_path, bad)
+    assert r.outcome == "rejected"
+    assert r.reason == "intent_schema"
+
+
+def test_intent_shape_must_be_known(tmp_path):
+    _lease(tmp_path)
+    intent = _intent()
+    bad = dict(intent, shape="unknown-shape")
+    bad["attempt_id"] = cl.mint_attempt_id(run_id=bad["run_id"], attempt=bad["attempt"], shape="unknown-shape")
+    r = cl.publish_intent(tmp_path, bad)
+    assert r.outcome == "rejected"
+    assert r.reason == "intent_schema"

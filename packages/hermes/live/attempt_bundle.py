@@ -341,6 +341,10 @@ def validate_intent(value: Any) -> Dict[str, Any]:
         raise BundleError("intent_schema")
     if fencing is not None and not _validate_int(fencing, minimum=1, maximum=2 ** 63 - 1):
         raise BundleError("intent_schema")
+    if run_id is not None:
+        expected = _sc.digest({"run_id": run_id, "attempt": value.get("attempt"), "shape": value.get("shape")})
+        if value.get("attempt_id") != expected:
+            raise BundleError("intent_schema")
     return dict(value)
 
 

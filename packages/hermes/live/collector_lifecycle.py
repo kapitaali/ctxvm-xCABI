@@ -46,6 +46,7 @@ __all__ = [
 ]
 
 INTENT_SCHEMA = "ctxvm-attempt-intent/v1"
+SHAPES = {"read-once-pressure", "deliberate-later-reread", "dependency-chain"}
 
 
 class LifecycleError(ValueError):
@@ -64,7 +65,7 @@ class StartResult:
 
 @dataclass(frozen=True, slots=True)
 class FinishResult:
-    outcome: str  # receipt_published | bundle_admitted | incomplete | rejected
+    outcome: str  # receipt_published | bundle_admitted | bundle_verified | incomplete | rejected
     reason: Optional[str] = None
     receipt_id: Optional[str] = None
     bundle_id: Optional[str] = None
@@ -107,6 +108,16 @@ def _intent(value: Mapping[str, Any]) -> Dict[str, Any]:
         _lease._validate_intent(value)
     except Exception as exc:  # noqa: BLE001 - any failure is a schema rejection
         raise LifecycleError("intent_schema") from exc
+    shape = value.get("shape")
+    if shape not in SHAPES:
+        raise LifecycleError("intent_schema")
+    run_id = value.get("run_id")
+    attempt = value.get("attempt")
+    attempt_id = value.get("attempt_id")
+    if run_id is not None:
+        expected = _sc.digest({"run_id": run_id, "attempt": attempt, "shape": shape})
+        if attempt_id != expected:
+            raise LifecycleError("intent_schema")
     return dict(value)
 
 
