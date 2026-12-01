@@ -1654,3 +1654,18 @@ class OwnerProofCliTests(unittest.TestCase):
                                   capture_output=True, text=True, check=False)
             self.assertIn(proc.returncode, (0, 3))
             self.assertTrue(json.loads(proc.stdout)["schema"].startswith("ctxvm-recovery-result"))
+
+
+class PreflightExitTests(unittest.TestCase):
+    def test_reconcile_without_store_root_exits_2_with_finite_message(self):
+        cli = str(ROOT / "tools" / "collect-shadow.py")
+        with tempfile.TemporaryDirectory(prefix="collect-shadow-preflight-") as td:
+            base = Path(td)
+            proc = subprocess.run([sys.executable, cli,
+                                   "--shadow", str(base / "s.json"), "--trace-dir", str(base),
+                                   "--fixture-manifest", str(base / "f.json"),
+                                   "--out", str(base / "out"), "--reconcile"],
+                                  capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("--reconcile requires --store-root", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
