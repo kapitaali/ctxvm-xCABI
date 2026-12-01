@@ -20,12 +20,12 @@ the default.
   replacements at pre-step, flushes, and fails open.
 - Pre-step delegates downstream first and preserves rejection/series decisions.
 - Raw tool arguments are retained for read-only stub excerpts.
-- `ci-deepseek.sh` now requires 35 adapter passes and still installs the tracer as
+- `ci-deepseek.sh` now requires 39 adapter passes and still installs the tracer as
   an external tarball.
 
 ## Verification
 
-- Adapter: **35 passed**, 1 named replay skip; typecheck rc=0.
+- Adapter: **39 passed**, 1 named replay skip; typecheck rc=0.
 - `ci-deepseek.sh`: rc=0.
 - Local forced-pressure mock: exact request stub, 8-event trace, live projection
   stub, schema/checker green, Rust replay zero divergences/violations.
@@ -36,6 +36,12 @@ the default.
 Evidence:
 - `stub-live-harness/active-summary.json`
 - `stub-live-harness/remote-active-summary.json`
+
+## Hardening follow-up
+
+Added call-time second-demand pinning and pre-step decision-preservation tests;
+adapter suite is now 39 passed and the local forced-pressure harness remains
+green.
 
 ## Limits
 
