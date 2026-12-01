@@ -1,6 +1,9 @@
 # RR-PLUGIN-SYNC-DECISION-20261201 — installed copy sync/restart
 
-## Decision: DEFER — no sync, no restart
+## Decision: SUPERSEDED — C CLOSED 2026-12-01
+
+Historical deferral; superseded by `reports/RR-C-CLOSED-20261201.md` after explicit owner
+authorization and the executed sync/restart.
 
 Evidence at decision time:
 
