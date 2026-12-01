@@ -65,7 +65,7 @@ _TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _NONCE = re.compile(r"^[0-9a-f]{16}$")
 _GIT_BUILD = re.compile(r"^git:[0-9a-f]{40}$")
-_SHAPES = set(_intent_contract.INTENT_SHAPES)
+_SHAPES = _intent_contract.INTENT_SHAPES
 _OUTCOMES = {"not_invoked", "unbound", "rejected", "written"}
 _REJECTIONS = {
     "writer_lock_busy", "invalid_session_context", "stale_generation", "lease_missing",
