@@ -110,6 +110,24 @@ non-authoritative compatibility mirror; bundle/admission truth comes from canoni
    replaced by verifier/admission outputs.
 4. **Owner-proof supply**: CLI flag, env-injected object path, or per-run manifest input.
 
+### 7a. Owner decisions (2026-12-01)
+
+1. **Collector seam shape — SEAM ADOPTED.** Keep `tools/collect-shadow.py` thin and use
+   `packages/hermes/live/collector_lifecycle.py` for the durable lifecycle. No in-place refactor.
+   Implemented and accepted in the collector lifecycle lane.
+2. **Legacy `selection.jsonl` — COMPAT MIRROR KEPT.** It remains a compatibility mirror only and is
+   never authority. No deprecation timeline is set in this card; removal requires a separate routing
+   after all readers migrate.
+3. **Join/reporting — EMBED THE JOIN RESULT, NOT THE RAW LOGS.** The existing
+   `join/result.json` is copied into the private AttemptBundle as `legacy/join-result.json`.
+   Raw join stdout/stderr stay in the legacy attempt directory and are not bundle members.
+   Verifier/admission outputs remain authoritative for admission decisions.
+4. **Owner-proof supply — CLI FLAG.** `--owner-proof <json path>` is consumed only by the
+   recovery/quiescence paths, never by normal start/finish; malformed proof fails closed.
+
+Follow-up implementation card for decision 3:
+`design/experiment-runs/CTXVM-COLLECTOR-JOIN-MEMBER-FOLLOWUP-20261201.md`.
+
 ## 8. Out of scope
 
 - Host scheduler/daemon and live unattended batch automation.
