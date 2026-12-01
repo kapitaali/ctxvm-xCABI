@@ -45,4 +45,4 @@ fields (19 total), bump the effective-config contract version, and require v2 wi
 
 No B.5 v1 mutation; v1 remains valid for non-experiment/diagnostic bundles. No installed-copy,
 host, spec/RFC, Rust, research, or corpus change. The design document records the contract extension;
-the accepted-addenda erratum should cite it before any live use.
+the accepted-addenda erratum cites it at `design/CTXVM-CAPTURE-ADDENDA-ERRATUM-20261201.md`; live use remains unauthorized.

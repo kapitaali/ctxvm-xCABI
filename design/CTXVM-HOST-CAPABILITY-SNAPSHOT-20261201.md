@@ -1,7 +1,8 @@
 # Host capability snapshot schema and placeholder guard
 
-Status: **DESIGN — routed 2026-12-01** (review 4c). No bundle-semantic change is made by this
-document; the placeholder guard is implemented separately.
+Status: **IMPLEMENTED DESIGN — routed 2026-12-01** (review 4c). Normative contract text is in
+`design/CTXVM-CAPTURE-ADDENDA-ERRATUM-20261201.md`; that erratum controls over addenda B.5. No live
+use is authorized.
 
 ## Object
 
