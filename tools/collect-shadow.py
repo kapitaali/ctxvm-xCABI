@@ -45,6 +45,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MIN_PLUGIN_VERSION = (0, 13, 37)
 FROZEN_MODEL = "tencent/hy4-flash:free"
 FROZEN_PROVIDER = "nous"
+PLACEHOLDER_HOST_BUILD = "git:" + "0" * 40
 MAX_TARGET_INFORMATIVE = 12
 MAX_ATTEMPTS = 18
 MAX_ATTEMPTS_PER_SHAPE = 6
@@ -784,6 +785,8 @@ class Collector:
         lease_id = cfg.lease
         generation = 1
         fencing = None
+        if lease_id and self._host_build() == PLACEHOLDER_HOST_BUILD:
+            raise PreflightError("host_capability_placeholder")
         if lease_id:
             lease = live["el"].get_lease(self._store_root(), lease_id)
             if lease is None:
@@ -808,6 +811,10 @@ class Collector:
         }
         return sc.canonical_session_context(ctx)
 
+    def _host_build(self) -> str:
+        """Explicit placeholder until a validated capability snapshot is supplied."""
+        return PLACEHOLDER_HOST_BUILD
+
     def _effective_config_values(self, profile: str = "w8-shadow") -> List[Any]:
         cfg = self.config
         live = self._live_mods()
@@ -817,7 +824,7 @@ class Collector:
             "ctxvm-session-context/v1",
             "ctxvm-host-capabilities/v1",
             "1.0.0",
-            "git:" + "0" * 40,
+            self._host_build(),
             self._collector_plugin_version(),
             profile,
             "compressor",
@@ -1742,6 +1749,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         owner_proof=args.owner_proof.resolve() if args.owner_proof else None,
     )
     try:
+        if args.owner_proof and not args.reconcile:
+            raise PreflightError("owner_proof_requires_reconcile")
         if args.reconcile:
             if not args.store_root:
                 raise PreflightError("--reconcile requires --store-root")
@@ -1749,7 +1758,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if str(_pkg / "live") not in sys.path:
                 sys.path.insert(0, str(_pkg / "live"))
             import collector_lifecycle
-            result = collector_lifecycle.reconcile(args.store_root.resolve())
+            import experiment_lease
+            import session_context
+            owner_proofs = None
+            if args.owner_proof:
+                try:
+                    proof = session_context.load_json_strict(
+                        args.owner_proof.read_text(encoding="utf-8"))
+                    proof = experiment_lease.validate_owner_proof(proof)
+                except (OSError, ValueError, experiment_lease.LeaseError):
+                    raise PreflightError("owner_proof_invalid") from None
+                owner_proofs = {proof["owner_instance_id"]: proof}
+            if owner_proofs:
+                result = collector_lifecycle.recover(args.store_root.resolve(),
+                                                     owner_dead_proofs=owner_proofs)
+            else:
+                result = collector_lifecycle.reconcile(args.store_root.resolve())
             print(json.dumps(result, sort_keys=True))
             return 0 if not result.get("errors") else 3
         collector = Collector(cfg)

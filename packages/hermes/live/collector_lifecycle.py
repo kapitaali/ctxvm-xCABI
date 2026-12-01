@@ -43,6 +43,7 @@ __all__ = [
     "finish_attempt",
     "write_records",
     "reconcile",
+    "recover",
 ]
 
 INTENT_SCHEMA = "ctxvm-attempt-intent/v1"
@@ -346,3 +347,8 @@ def finish_attempt(store_root: Any, *, receipt: Any, session_context: Any,
 
 def reconcile(store_root: Any) -> Dict[str, Any]:
     return _ab.reconcile_run(store_root)
+
+
+def recover(store_root: Any, *, owner_dead_proofs: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    """Explicit recovery path; owner proofs are required where quiescence is required."""
+    return _ab.recover_store(store_root, owner_dead_proofs=owner_dead_proofs)

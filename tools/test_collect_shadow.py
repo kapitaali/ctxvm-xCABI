@@ -1617,3 +1617,40 @@ class ExecutionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OwnerProofCliTests(unittest.TestCase):
+    def test_owner_proof_is_consumed_only_by_reconcile(self):
+        proof = {
+            "schema": "ctxvm-owner-proof/v1",
+            "owner_instance_id": "sha256:" + "2" * 32,
+            "state": "dead",
+            "source_digest": "sha256:" + "4" * 64,
+            "verified_at": "2026-11-30T00:00:00.000Z",
+        }
+        with tempfile.TemporaryDirectory(prefix="collect-shadow-owner-") as td:
+            base = Path(td)
+            proof_path = base / "owner-proof.json"
+            proof_path.write_text(json.dumps(proof), encoding="utf-8")
+            bad = base / "bad.json"
+            bad.write_text("{not-json", encoding="utf-8")
+            store = base / "store"
+            store.mkdir()
+            cli = str(ROOT / "tools" / "collect-shadow.py")
+            common = ["--shadow", str(base / "s.json"), "--trace-dir", str(base),
+                      "--fixture-manifest", str(base / "f.json"), "--out", str(base / "out")]
+            proc = subprocess.run([sys.executable, cli, *common, "--owner-proof", str(proof_path)],
+                                  capture_output=True, text=True, check=False)
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("owner_proof_requires_reconcile", proc.stderr)
+            proc = subprocess.run([sys.executable, cli, *common, "--reconcile",
+                                   "--store-root", str(store), "--owner-proof", str(bad)],
+                                  capture_output=True, text=True, check=False)
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("owner_proof_invalid", proc.stderr)
+            self.assertNotIn(str(proof_path), proc.stdout + proc.stderr)
+            proc = subprocess.run([sys.executable, cli, *common, "--reconcile",
+                                   "--store-root", str(store), "--owner-proof", str(proof_path)],
+                                  capture_output=True, text=True, check=False)
+            self.assertIn(proc.returncode, (0, 3))
+            self.assertTrue(json.loads(proc.stdout)["schema"].startswith("ctxvm-recovery-result"))
