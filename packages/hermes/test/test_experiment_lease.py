@@ -80,9 +80,15 @@ def _owner_proof(state="dead", **over):
 
 
 def _intent(**over):
+    _load()
+    run_id = over.get("run_id", RUN)
+    shape = over.get("shape", "read-once-pressure")
+    attempt = over.get("attempt", 1)
+    attempt_id = (sc.digest({"run_id": run_id, "attempt": attempt, "shape": shape})
+                  if run_id is not None else ATTEMPT)
     value = {
         "schema": "ctxvm-attempt-intent/v1",
-        "attempt_id": ATTEMPT,
+        "attempt_id": attempt_id,
         "run_id": RUN,
         "owner_instance_id": OWNER,
         "attempt": 1,
@@ -251,7 +257,7 @@ class TestQuiescence:
         assert result.proved and result.reason == "lease_released"
 
     def test_live_lock_refuses(self):
-        fd = el.acquire_attempt_lock(self.root, ATTEMPT)
+        fd = el.acquire_attempt_lock(self.root, _intent()["attempt_id"])
         assert fd is not None
         try:
             result = el.prove_quiescence(self.root, _intent(), host_owner_dead=_owner_proof())
@@ -278,6 +284,20 @@ class TestQuiescence:
         nfd = _intent(profile_id="w8-shadow")
         nfd["profile_id"] = "w8-shadow".replace("s", "s\u0301")
         assert el.prove_quiescence(self.root, nfd).reason == "intent_schema"
+
+    def test_canonical_intent_validator_rejects_divergence(self):
+        _load()
+        import attempt_bundle as ab
+        valid = _intent()
+        assert el.validate_intent(valid) == ab.validate_intent(valid)
+        for bad in (_intent(shape="unknown-shape"),
+                    _intent(attempt_id="sha256:" + "9" * 64)):
+            with pytest.raises(el.LeaseError) as lease_error:
+                el.validate_intent(bad)
+            assert lease_error.value.reason == "intent_schema"
+            with pytest.raises(ab.BundleError) as bundle_error:
+                ab.validate_intent(bad)
+            assert bundle_error.value.reason == "intent_schema"
 
     def test_stale_token_refuses(self):
         intent = _intent(fencing_token=2)
@@ -327,7 +347,8 @@ class TestFaults:
 
     def test_stale_lock_file_is_not_authoritative(self):
         assert self.issue().outcome == "created"
-        lock = Path(self.root) / "ctxvm-shadow" / "attempts" / (ATTEMPT.split(":")[1] + ".lock")
+        lock = (Path(self.root) / "ctxvm-shadow" / "attempts"
+                / (_intent()["attempt_id"].split(":")[1] + ".lock"))
         lock.parent.mkdir(parents=True)
         lock.write_bytes(b"")
         result = el.prove_quiescence(self.root, _intent(), host_owner_dead=_owner_proof())
@@ -390,7 +411,7 @@ def test_unreadable_authoritative_audit_fails_closed(tmp_path):
         with pytest.raises(el.LeaseError):
             el.get_lease(tmp_path, RUN)
         intent = {
-            "schema": "ctxvm-attempt-intent/v1", "attempt_id": ATTEMPT,
+            "schema": "ctxvm-attempt-intent/v1", "attempt_id": _intent()["attempt_id"],
             "run_id": RUN, "owner_instance_id": OWNER, "attempt": 1,
             "shape": "read-once-pressure", "started_at": ISSUED,
             "profile_id": "w8-shadow", "fencing_token": 1,

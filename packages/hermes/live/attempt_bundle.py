@@ -23,11 +23,13 @@ from typing import Any, Callable, Dict, Mapping, Optional, Sequence
 try:  # package import first: share registries with the adapter
     from live import canonical_store as _cs
     from live import experiment_lease as _lease
+    from live import intent_contract as _intent_contract
     from live import session_context as _sc
     from live.shadow_schema import SCHEMA as SHADOW_SCHEMA, validate_record as validate_shadow
 except ImportError:  # flat fallback
     import canonical_store as _cs  # type: ignore[no-redef]
     import experiment_lease as _lease  # type: ignore[no-redef]
+    import intent_contract as _intent_contract  # type: ignore[no-redef]
     import session_context as _sc  # type: ignore[no-redef]
     from shadow_schema import SCHEMA as SHADOW_SCHEMA  # type: ignore[no-redef]
     from shadow_schema import validate_record as validate_shadow  # type: ignore[no-redef]
@@ -63,7 +65,7 @@ _TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _NONCE = re.compile(r"^[0-9a-f]{16}$")
 _GIT_BUILD = re.compile(r"^git:[0-9a-f]{40}$")
-_SHAPES = {"read-once-pressure", "deliberate-later-reread", "dependency-chain"}
+_SHAPES = set(_intent_contract.INTENT_SHAPES)
 _OUTCOMES = {"not_invoked", "unbound", "rejected", "written"}
 _REJECTIONS = {
     "writer_lock_busy", "invalid_session_context", "stale_generation", "lease_missing",
@@ -307,45 +309,10 @@ def validate_receipt(value: Any) -> Dict[str, Any]:
 
 def validate_intent(value: Any) -> Dict[str, Any]:
     """Validate the exact ctxvm-attempt-intent/v1 shape; never repairs."""
-    if not isinstance(value, dict):
-        raise BundleError("intent_schema")
-    top = {"schema", "attempt_id", "run_id", "owner_instance_id", "attempt",
-           "shape", "started_at", "profile_id", "fencing_token"}
-    if set(value) != top or value.get("schema") != INTENT_SCHEMA:
-        raise BundleError("intent_schema")
-    if not isinstance(value.get("attempt_id"), str) or not _DIGEST64.fullmatch(value["attempt_id"]):
-        raise BundleError("intent_schema")
-    run_id = value.get("run_id")
-    if run_id is not None and (not isinstance(run_id, str) or not _DIGEST32.fullmatch(run_id)):
-        raise BundleError("intent_schema")
-    owner = value.get("owner_instance_id")
-    if not isinstance(owner, str) or not _DIGEST32.fullmatch(owner):
-        raise BundleError("intent_schema")
-    if not _validate_int(value.get("attempt"), minimum=1, maximum=2 ** 31 - 1):
-        raise BundleError("intent_schema")
-    if value.get("shape") not in _SHAPES:
-        raise BundleError("intent_schema")
-    if not _validate_timestamp(value.get("started_at")):
-        raise BundleError("intent_schema")
-    profile = value.get("profile_id")
-    if not isinstance(profile, str):
-        raise BundleError("intent_schema")
     try:
-        norm_profile = _sc.normalize_context_id(profile)
-    except Exception:
-        raise BundleError("intent_schema")
-    if norm_profile is None or norm_profile != profile:
-        raise BundleError("intent_schema")
-    fencing = value.get("fencing_token")
-    if (run_id is None) != (fencing is None):
-        raise BundleError("intent_schema")
-    if fencing is not None and not _validate_int(fencing, minimum=1, maximum=2 ** 63 - 1):
-        raise BundleError("intent_schema")
-    if run_id is not None:
-        expected = _sc.digest({"run_id": run_id, "attempt": value.get("attempt"), "shape": value.get("shape")})
-        if value.get("attempt_id") != expected:
-            raise BundleError("intent_schema")
-    return dict(value)
+        return _intent_contract.validate_intent(value)
+    except _intent_contract.IntentSchemaError:
+        raise BundleError("intent_schema") from None
 
 
 def publish_intent(store_root: Any, intent: Any) -> str:

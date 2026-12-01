@@ -31,8 +31,10 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
 try:  # package import (`live.experiment_lease`)
+    from . import intent_contract as _intent_contract
     from . import session_context as _sc
 except ImportError:  # flat import (the test suite puts `live/` itself on sys.path)
+    import intent_contract as _intent_contract  # type: ignore[no-redef]
     import session_context as _sc  # type: ignore[no-redef]
 
 __all__ = [
@@ -49,6 +51,7 @@ __all__ = [
     "issue_lease",
     "release_attempt_lock",
     "transition_lease",
+    "validate_intent",
     "validate_lease",
     "validate_lease_proof",
     "validate_owner_proof",
@@ -499,43 +502,16 @@ def release_attempt_lock(fd) -> None:
     _release(fd)
 
 
+def validate_intent(intent: Any) -> Dict[str, Any]:
+    """Canonical intent shape/derivation check, mapped to the lease reason code."""
+    try:
+        return _intent_contract.validate_intent(intent)
+    except _intent_contract.IntentSchemaError:
+        raise LeaseError("intent_schema") from None
+
+
 def _validate_intent(intent: Any) -> Dict[str, Any]:
-    if not isinstance(intent, Mapping):
-        raise LeaseError("intent_schema")
-    required = {"schema", "attempt_id", "run_id", "owner_instance_id", "attempt", "shape",
-                "started_at", "profile_id", "fencing_token"}
-    if set(intent.keys()) != required:
-        raise LeaseError("intent_schema")
-    if intent.get("schema") != "ctxvm-attempt-intent/v1":
-        raise LeaseError("intent_schema")
-    attempt_id = intent.get("attempt_id")
-    owner = intent.get("owner_instance_id")
-    run_id = intent.get("run_id")
-    fencing = intent.get("fencing_token")
-    profile_id = intent.get("profile_id")
-    shape = intent.get("shape")
-    started_at = intent.get("started_at")
-    attempt = intent.get("attempt")
-    if not isinstance(attempt_id, str) or not _DIGEST64.fullmatch(attempt_id):
-        raise LeaseError("intent_schema")
-    if not isinstance(owner, str) or not _DIGEST32.fullmatch(owner):
-        raise LeaseError("intent_schema")
-    if run_id is not None and (not isinstance(run_id, str) or not _DIGEST32.fullmatch(run_id)):
-        raise LeaseError("intent_schema")
-    if (run_id is None) != (fencing is None):
-        raise LeaseError("intent_schema")
-    if fencing is not None and not _int(fencing):
-        raise LeaseError("intent_schema")
-    norm_profile = _sc.normalize_context_id(profile_id)
-    if norm_profile is None or norm_profile != profile_id:
-        raise LeaseError("intent_schema")
-    if not isinstance(shape, str) or not shape:
-        raise LeaseError("intent_schema")
-    if not _timestamp(started_at):
-        raise LeaseError("intent_schema")
-    if not _int(attempt, minimum=1) or attempt > 2 ** 31 - 1:
-        raise LeaseError("intent_schema")
-    return dict(intent)
+    return validate_intent(intent)
 
 
 def check_quiescence(store_root: Any, intent: Any, *, host_owner_dead: Any = None) -> QuiescenceResult:

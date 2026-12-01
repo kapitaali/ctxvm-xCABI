@@ -97,15 +97,9 @@ def mint_attempt_id(*, run_id: Any, attempt: Any, shape: Any) -> str:
 
 def _intent(value: Mapping[str, Any]) -> Dict[str, Any]:
     try:
-        v = _ab.validate_intent(value)
+        return _ab.validate_intent(value)
     except _ab.BundleError as exc:
-        raise LifecycleError(getattr(exc, "reason", "intent_schema"))
-    # Also run lease module's intent validator for any extra pairing rules it enforces.
-    try:
-        _lease._validate_intent(v)
-    except Exception as exc:  # noqa: BLE001
-        raise LifecycleError("intent_schema")
-    return v
+        raise LifecycleError(getattr(exc, "reason", "intent_schema")) from None
 
 
 def _read_strict(path: Path) -> Any:
