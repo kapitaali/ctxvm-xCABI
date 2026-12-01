@@ -32,6 +32,25 @@ A later approval must name and verify:
 
 Until then the installed copy stays `0.13.37` and the gateway stays as-is.
 
+## Authorization-packet review (2026-12-01)
+
+The prepared packet was not executed. Two corrections are required before any future authorization:
+
+1. **Use `tools/sync-plugin.sh`, not a manual `cp -a live/.`.** The source `live/` does not contain
+   `plugin.py`; the adapter imports the committed `packages/hermes/src/plugin.py`. The read-only
+   `bash tools/sync-plugin.sh --check` reports drift for `plugin.py`, `context_engine.py`,
+   `__init__.py`, and `plugin.yaml`, while `attempt_bundle.py`, `canonical_store.py`,
+   `collector_lifecycle.py`, `ctxvm.py`, `experiment_lease.py`, `host_capability.py`,
+   `intent_contract.py`, `page_key.py`, and `session_context.py` are deliberately not synced because
+   `__init__.py` does not import them. A manual copy would leave the old core and could break the
+   installed plugin import.
+2. **Put the rollback copy outside `~/.hermes/plugins/`** (for example `~/.hermes/backups/`) so the
+   plugin loader cannot discover it as a second plugin.
+
+`sync-plugin.sh --check` evidence at 2026-12-01: repo 0.13.53 vs installed 0.13.37/manifest
+0.13.37, version disagreement (expected while deferred), and the drift list above. No sync/restart
+was performed.
+
 ## Tree acceptance update (2026-12-01)
 
 Independent review accepted the complete 0.13.53 tree at HEAD `12c6344`: version provenance,
