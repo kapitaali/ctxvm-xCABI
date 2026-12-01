@@ -18,6 +18,7 @@ import collector_lifecycle as cl  # noqa: E402
 import context_engine as ce  # noqa: E402
 import experiment_lease as el  # noqa: E402
 import host_capability as hc  # noqa: E402
+import intent_contract as ic  # noqa: E402
 import session_context as sc  # noqa: E402
 from shadow_schema import SCHEMA as SHADOW_SCHEMA  # noqa: E402
 
@@ -31,6 +32,10 @@ def _clear_ce():
     with ce._SESSION_CONTEXTS_LOCK:
         ce._SESSION_CONTEXTS.clear()
         ce._SESSION_INDEX.clear()
+
+def test_shape_set_is_the_canonical_identity():
+    assert cl.SHAPES is ic.INTENT_SHAPES
+
 
 OWNER = "sha256:" + "1" * 32
 RUN = "sha256:" + "2" * 32

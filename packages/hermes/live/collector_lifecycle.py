@@ -24,12 +24,14 @@ try:  # package import (`live.collector_lifecycle`)
     from . import canonical_store as _cs
     from . import context_engine as _ce
     from . import experiment_lease as _lease
+    from . import intent_contract as _intent_contract
     from . import session_context as _sc
 except ImportError:  # flat fallback
     import attempt_bundle as _ab  # type: ignore[no-redef]
     import canonical_store as _cs  # type: ignore[no-redef]
     import context_engine as _ce  # type: ignore[no-redef]
     import experiment_lease as _lease  # type: ignore[no-redef]
+    import intent_contract as _intent_contract  # type: ignore[no-redef]
     import session_context as _sc  # type: ignore[no-redef]
 
 __all__ = [
@@ -47,7 +49,7 @@ __all__ = [
 ]
 
 INTENT_SCHEMA = "ctxvm-attempt-intent/v1"
-SHAPES = {"read-once-pressure", "deliberate-later-reread", "dependency-chain"}
+SHAPES = _intent_contract.INTENT_SHAPES
 
 
 class LifecycleError(ValueError):
