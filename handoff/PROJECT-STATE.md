@@ -4,7 +4,7 @@
 Make xCABI an adoptable open trace standard (08.1-UPDATE-PROMPT.md §1). Priority: real data > identical traces > falsifiable metrics > packaging.
 
 ## Artifacts and versions
-- Wire: RFC-0 sealed; RFC-0.1 additive landed. Corpus: ODPS 0.8.0, m1–m8 checksummed; hub byte-identical. Plugins: hermes 0.13.37 LIVE (harness 0.23.4); node 0.1.1 repo-local; DSH active stub opt-in, mirror default; opencode/ai-sdk 0.0.1.
+- Wire: RFC-0 sealed; RFC-0.1 additive landed. Corpus: ODPS 0.8.0, m1–m8 checksummed; hub byte-identical. Plugins: hermes 0.13.53 accepted/installed (C closed `2f5a0ee`; authorized `027aed28468bac1b261b15afb8f8c35bbfd08948`; rollback `~/.hermes/backups/ctxvm-tracer.rollback-0.13.37-20261201T145819Z`; harness 0.23.4); node 0.1.1 repo-local; DSH active stub opt-in, mirror default; opencode/ai-sdk 0.0.1.
 - Papers: Part I/II A3/A4 updated; PDFs 26pp/23pp committed (`afb1b4f`). Live traces private under `~/.local/state/ctxvm/traces`; budget 200000.
 
 ## Done (last 3 items: one line each, with locators)
@@ -13,12 +13,11 @@ Make xCABI an adoptable open trace standard (08.1-UPDATE-PROMPT.md §1). Priorit
 2. H12 NEGATIVE, mode engaged: no hold on read-once sweep; mid-prefix hole defeats cache (`RR-H12RESULT-20261119`).
 ## In progress (one item: what, blocker, next command)
 - Research lane: P13/P14 (`e10d249`), Part III + §9.2 fix (`d10c325`, `99f62f9`), `datamining/` tracked (`97cf743`), E1 LANDED (`a1bd004`), `fixture-bank/` v2 (2-hop, 442/442) + parked E0/E2 notes LANDED & VERIFIED (`e8149b5`, `RR-E0ENRICH-VERIFY`; E0/E2 $0).
-- Hermes lane: observer routing ACCEPTED 0.13.41; SessionContext ACCEPTED H6/0.13.47 + residual fix 0.13.49 (`RR-SESSION-CONTEXT-FIX7-ACCEPTED`); PageKey ACCEPTED 0.13.48. Installed 0.13.37; sync/restart owner-gated.
+- Hermes lane: observer routing ACCEPTED 0.13.41; SessionContext/PageKey accepted; Step 1 primitives through lease/quiescence 0.13.51 landed; collector lifecycle + 4a-4f/4c/§5.6/_SHAPES/PreflightError closures landed and independently reviewed RE-ACCEPT. 0.13.53 complete-tree accepted; (C) CLOSED `2f5a0ee` (installed 0.13.53, gateway pid 188933, rollback outside plugins). No live model call/corpus growth/publication; future live/experiment use separately authorized + real `ctxvm-host-capability-snapshot/v1` (no placeholder).
 
 - **dsh lane (W22):** passive + active stub LANDED in ctxvm/open-dsh (`c623936`, `2eb8b4c`); mirror default, active opt-in. Adapter 35 pass + 1 skip; local mock + real Nous receipts clean (`RR-ACTIVESTUB-REVIEW`).
-- Gateway: pid 3930 holds 0.13.37; nine fresh `w8-shadow` sessions passed trace/schema/checker/replay gates.
 ## Next three (ordered, one line each)
-1. Step 1 primitives landed through lease/quiescence 0.13.51 (fix1+b95656e+fix2 rereview blockers addressed; re-review pending). Collector attempt lifecycle wiring LANDED on Hermes lane (fake-runner/Step 1 seam, review pending). No sync/new batch/corpus growth.
+1. Owner-route next Step 1 follow-up: §7.3 join-member follow-up card (`design/experiment-runs/CTXVM-COLLECTOR-JOIN-MEMBER-FOLLOWUP-20261201.md`) or other authorized lane card; any live/experiment use requires separate owner authorization + real `ctxvm-host-capability-snapshot/v1`.
 2. E0 double negative PUBLISHED; E2 FAIL 2/5 CLOSED, HELD $0 — retry = new ruling. W8 parked.
 3. G3 prereg, D17 publication, D19/P11/H19 owner-gated; page.evict/stub wire landed.
 
