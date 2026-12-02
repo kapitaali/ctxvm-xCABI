@@ -19,7 +19,7 @@ Make xCABI an adoptable open trace standard (08.1-UPDATE-PROMPT.md §1). Priorit
 ## Next three (ordered, one line each)
 1. Owner-route next Step 1 follow-up: §7.3 join-member card (`design/experiment-runs/CTXVM-COLLECTOR-JOIN-MEMBER-FOLLOWUP-20261201.md`) or other authorized card; live/experiment needs separate auth + real `ctxvm-host-capability-snapshot/v1`.
 2. E0 double negative PUBLISHED; E2 FAIL 2/5 CLOSED, HELD $0 — retry = new ruling. W8 parked.
-3. G3 prereg, D17 publication, D19/P11/H19 owner-gated; page.evict/stub wire landed.
+3. G3 prereg, D17 publication, D19 owner-gated (P11/H19 closed on disk); page.evict/stub wire landed.
 
 ## Decisions made (date, decision, reason)
 - 2026-10-30 → 2026-11-10: D3-c OTel layered; D4 adopts RFC-0.1; D8 splits → schemaVersion first; D12 est* keep page-table semantics; W8 ruled FAILED, capture default-on; D-U1 caveat, D-U3 same-build, D-U2 two baselines (`RR-DECISIONS-20261030` … `RR-P7BASE-20261110`).
