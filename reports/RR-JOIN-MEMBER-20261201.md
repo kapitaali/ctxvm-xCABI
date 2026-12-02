@@ -23,6 +23,12 @@ names never appear in the members mapping (present/absence are subtests).
 - `CTXVM_RUST_BIN_DIR=…/rust/target/release python3 -m pytest packages/hermes -q` → 450 passed,
   15 subtests.
 - `git diff --check` clean.
-- Committed-tree `python3 tools/ci-rehearsal.py` and `bash tools/run-ci.sh`: see final line below.
+- `bash tools/run-ci.sh` → ALL GATES GREEN (rust, TS+Python, schema/corpus/export, hub; 450 Hermes,
+  66 shadow collector).
+- Committed-tree `python3 tools/ci-rehearsal.py` → rehearsal OK, 4 jobs, every run step green in a
+  pristine clone.
+- `bash tools/git-hygiene.sh` → OK; `git diff --check` clean.
+- `bash tools/check-handoff.sh` → **FAIL (pre-existing, unrelated)**: `handoff/PROJECT-STATE.md` is
+  6488 bytes, over the 6144 limit, from committed state `e74301f`. This lane did not edit that file.
 
 No live model call, sync, restart, profile/config change, corpus growth, publication, or push.
