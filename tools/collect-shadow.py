@@ -1309,6 +1309,9 @@ class Collector:
                     "host-capability-snapshot.json": (
                         json.dumps(self._host_capability()[0], indent=2, sort_keys=True) + "\n").encode(),
                 }
+                join_result = directory / "join" / "result.json"
+                if join_result.is_file():
+                    bundle_members["legacy/join-result.json"] = join_result.read_bytes()
                 # provide checkers: gate results are our oracles
                 gate_rc = {g["name"]: g["rc"] for g in gates}
                 checkers = {

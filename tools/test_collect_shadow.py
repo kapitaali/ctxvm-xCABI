@@ -1265,6 +1265,44 @@ class ExecutionTests(unittest.TestCase):
             self.assertIn("join_contract", receipt["failed_gates"])
             self.assertEqual(result["all_valid_sessions"], 0)
 
+    def test_join_result_is_offered_as_private_member_without_raw_logs(self):
+        for with_result in (True, False):
+            with self.subTest(with_result=with_result), tempfile.TemporaryDirectory(
+                    prefix="collect-shadow-join-member-") as td:
+                cfg = make_config(Path(td), target_informative=3, max_attempts=3,
+                                  max_attempts_per_shape=1)
+                plans = {shape: [{}] for shape in SHAPES}
+                session = FakeSessionRunner(cfg, plans, gate_runner=green_gates,
+                                            join_runner=green_join)
+                def join(cmd, **kw):
+                    if with_result:
+                        out = Path(cmd[cmd.index("--out") + 1])
+                        out.mkdir(mode=0o700, exist_ok=True)
+                        (out / "result.json").write_bytes(b'{"status":"OK"}\n')
+                    return subprocess.CompletedProcess(list(cmd), 0, "join stdout", "join stderr")
+                finish_calls = []
+                collector = make_collector(cfg, sync_runner=sync_ok, session_runner=session,
+                                           gate_runner=green_gates, join_runner=join)
+                cl = collector._live_mods()["cl"]
+                def fake_finish(store_root, **kw):
+                    finish_calls.append(kw)
+                    return cl.FinishResult(
+                        "bundle_verified", None,
+                        "sha256:" + "1" * 64, "sha256:" + "2" * 64)
+                with mock.patch.object(cl, "finish_attempt", side_effect=fake_finish):
+                    result = collector.run()
+                self.assertEqual(result["all_valid_sessions"], 3)
+                self.assertEqual(len(finish_calls), 3)
+                for call in finish_calls:
+                    members = call["members"]
+                    self.assertNotIn("join.stdout.txt", members)
+                    self.assertNotIn("join.stderr.txt", members)
+                    if with_result:
+                        self.assertEqual(members["legacy/join-result.json"],
+                                         b'{"status":"OK"}\n')
+                    else:
+                        self.assertNotIn("legacy/join-result.json", members)
+
     def test_missing_session_id_excludes_attempt_without_route_stop(self):
         with tempfile.TemporaryDirectory(prefix="collect-shadow-missing-sid-") as td:
             cfg = make_config(Path(td), target_informative=3, max_attempts=3,
