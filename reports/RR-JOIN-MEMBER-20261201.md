@@ -15,15 +15,17 @@ No schema, contract, lease, recovery, host, or B.5 change.
 Added `test_join_result_is_offered_as_private_member_without_raw_logs` in
 `tools/test_collect_shadow.py`: with a join result, every attempt receives
 `legacy/join-result.json` with the exact bytes; without one, the member is absent; raw stdout/stderr
-names never appear in the members mapping (present/absence are subtests).
+names never appear in the members mapping (present/absence are subtests). Added
+`test_extra_legacy_member_is_private_in_manifest` in `packages/hermes/test/test_collector_lifecycle.py`
+to prove the frozen manifest records the member with `visibility: private` and stores its bytes.
 
 ## Verification
 
 - `python3 -m pytest tools/test_collect_shadow.py -q` → 64 passed, 109 subtests.
-- `CTXVM_RUST_BIN_DIR=…/rust/target/release python3 -m pytest packages/hermes -q` → 450 passed,
+- `CTXVM_RUST_BIN_DIR=…/rust/target/release python3 -m pytest packages/hermes -q` → 451 passed,
   15 subtests.
 - `git diff --check` clean.
-- `bash tools/run-ci.sh` → ALL GATES GREEN (rust, TS+Python, schema/corpus/export, hub; 450 Hermes,
+- `bash tools/run-ci.sh` → ALL GATES GREEN (rust, TS+Python, schema/corpus/export, hub; 451 Hermes,
   66 shadow collector).
 - Committed-tree `python3 tools/ci-rehearsal.py` → rehearsal OK, 4 jobs, every run step green in a
   pristine clone.

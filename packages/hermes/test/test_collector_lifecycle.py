@@ -272,6 +272,26 @@ def test_diagnostic_run_verifies_but_does_not_admit(tmp_path):
     assert admissions == []
 
 
+def test_extra_legacy_member_is_private_in_manifest(tmp_path):
+    ctx = _ctx(run_id=None, fencing=None)
+    intent = _intent(run_id=None, fencing=None)
+    sr = cl.start_attempt(tmp_path, intent)
+    assert sr.outcome == "created"
+    receipt = _receipt(intent["attempt_id"], run_id=None, outcome="written")
+    members = _members(ctx, lease_proof=None)
+    members["legacy/join-result.json"] = b'{"status":"OK"}\n'
+    fin = cl.finish_attempt(tmp_path, receipt=receipt, session_context=ctx, lock_fd=sr.lock_fd,
+                            records=[_shadow_record()], members=members, checkers=PASS)
+    assert fin.outcome == "bundle_verified", fin.reason
+    bundle = (tmp_path / "ctxvm-shadow" / "bundles" / intent["attempt_id"].split(":", 1)[1]
+              / fin.bundle_id.split(":", 1)[1])
+    manifest = json.loads((bundle / "manifest.json").read_text())
+    entry = next(item for item in manifest["members"]
+                 if item["path"] == "legacy/join-result.json")
+    assert entry["visibility"] == "private"
+    assert (bundle / "legacy" / "join-result.json").read_bytes() == b'{"status":"OK"}\n'
+
+
 def test_missing_lease_proof_on_experiment_bundle_fails_closed(tmp_path):
     _lease(tmp_path)
     ctx = _ctx()
