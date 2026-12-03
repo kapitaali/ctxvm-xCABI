@@ -134,10 +134,18 @@ The ruling's check reads a **complete, uncensored per-call record**. Today that 
 exist in one place (`RR-OMISSIONANSWER-20261113.md` §1.2):
 
 - the engine's own call log keeps the **last 200** selections
-  (`packages/hermes/live/context_engine.py:503`);
-- the sidecar helper returns only the **last 80**;
+  (`packages/hermes/live/context_engine.py:570` declares `CALL_LOG`; `:1125` truncates it with
+  `del CALL_LOG[:-200]`);
+- the sidecar helper returns only the **last 80** (`packages/hermes/live/__init__.py:711` —
+  `return list(CALL_LOG)[-80:]`);
 - the measured 0.13.21 sidecar's `callSizes` holds **16** entries — the **dropping selections only**
-  — so **25 of the 41 calls have no before/after at all**.
+  — so **25 of the 41 calls have no before/after at all**
+  (`packages/hermes/live/__init__.py:894` — the `callSizes` field of the sidecar record).
+
+*Locator scope (E3):* the locators above are the current tree (hermes plugin 0.13.53 in the repo's
+state of record). The counts (16 of 41, 25 of 41 without before/after) remain the 0.13.21 sidecar
+measurement the card cites, and stay as measured then. No live capture, no session, no installed-copy
+sync by this erratum fold.
 
 ⇒ The concrete instrument ask: keep **every** call's before/after **and** the per-call dropped
 **identities**, uncensored, for the calls in scope. Without it the ruled check has nothing to read,
