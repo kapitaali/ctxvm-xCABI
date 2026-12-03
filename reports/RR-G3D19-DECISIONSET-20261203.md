@@ -1,0 +1,49 @@
+# RR-G3D19-DECISIONSET-20261203 — owner direction: G3/D19 errata facts + recommendations
+
+**Status:** recorded decision/direction set (research-lane note). **B items are NOT ratified — owner decides** where marked. No spec/schema/codec/validator/vector/adapter/corpus/installed-copy edit, no run, no spend, no push performed by this note.
+**Date recorded:** 2026-12-04. **Decision direction date:** 2026-12-03 ("go with these: A/B").
+**Provenance:** user-provided A/B set in-session; errata/cards verified against disk in prior steps. D19 fold committed ctxvm `aeabc3f`; G3 fold reported pushed in umpire by owner.
+
+## A. Uncontested confirmed facts (no dispute; verified vs repo/disk)
+
+### G3
+- `RR-P5CAL-20261110.md :17-18,:54,:60`: A1 +4.7pt ECE, A2 +1.9pt; A1 7.5→12.2 ECE, A2 4.9→6.8 ECE; margin ±2 ECE. `RR-W9TRANSFER-20261101.md:136`.
+- `umpire/spec/transfer_eval.py:78` applies `isotonic_apply(artifact["isotonic"]["points"], top-p)` unchanged, no refit; inherited non-inferiority ΔECE>+0.02 ∧ CI≠0; `BOOTSTRAP_N=2000`, `SEED=42`; ECE bins=10. Inherited method vs new (E4). `RR-G3APPROVE` approves G3 RR-P5CAL §Verdict2.
+
+### D19
+- Ruling `RR-OMISSIONANSWER-20261113.md` §0–§3. Measured: evictedTokens 210,856 vs 38,764; residentTokens constant; ~113B/removal ~8.5KB/20KB; CALL_LOG 200, `[-80:]`, callSizes 16/dropping-only, 25/41. Locators: `context_engine.py:570/:1125/:1114`, `__init__.py:711/:894`, `_registered_page_keys :503`, droppedPages `:844`. RFC-0.1 C1, `jsonl.rs:57`, sealed v0. RR-CARD-ERRATA 17 claims verified. 0.13.53/0.13.21 version scope.
+
+### Shared
+- Both PROPOSED; claim ceiling; no push/spend/live; owner-gated; originals auditable + errata separate/folded as audit records. research/** read-only.
+
+## B. Uncontested recommendations (working direction; NOT ratified — owner still decides)
+
+### G3
+1. Reconcile margin scale: 0.02 absolute in each metric's own units; 2 pt on ECE; §1↔§6 (E1).
+2. Per-metric margin ratification: ECE 0.02 inherited-P5; Brier/log-loss 0.02 not P5-derived.
+3. `isotonic_apply` apply-path pin (E2); `calibration_tools.py` sha; live `decide(calibration=…)` = separate arm.
+4. Reconciled Q1: ratify equivalence-bound while keeping measurement comparability; honestly flagged not inheriting transfer_eval non-inferiority. (earlier "keep non-inferiority" rescinded.)
+5. Keep K≥5, per-set primary + cluster-support + K=5 caveat; `n≈180(h/2)²`.
+6. Corpus construction rules (independence-blind, checksummed, per-set split, `calibration/g3`, manifest); motivation (shift decay / benchmark lottery).
+7. Frozen inputs + hash + `sha256sum -c` + drift/censoring abort + hash-pinned evaluator modes + deviation honesty + claim ceiling + `RR-W9G3`.
+8. E3 typos; E4 wording.
+
+### D19
+1. Ruling reaffirmed; no reopening.
+2. Naming advice: fact-named; `omittedPages` (not evicted/dropped), `scopedView`+version/registry, call zero-based, nested-vs-flat chosen; G4 redaction; `schemaVersion`.
+3. OMITTED-WHEN-UNKNOWN first-class; audit/replay `before−after==Σ removed ±tol`; checksum≠attestation.
+4. Research leaning Option 1 grain / Option 2 fact — no decision.
+5. Tolerance recommendation: 0 same engine+tokenizer. (Q3 owner)
+6. Ordering: hermes instrument → wire → adapter → scoped-view. (Q5 owner)
+7. Separate hermes instrument; then impl card; ts-last + 5 touchpoints + conformance; no `residentTokens` change.
+8. D19 erratum E1/E2/E3; no other change.
+
+## Artifacts / actions taken
+
+- D19 erratum E1–E3 folded into `design/CTXVM-D19-OMISSION-WIRE-CARD-20261202.md`; erratum kept as audit record `design/CTXVM-D19-OMISSION-WIRE-CARD-ERRATUM-20261203.md`; committed ctxvm `aeabc3f`.
+- G3 erratum E1–E4 folded into `~/Documents/umpire/design/W9-G3-PREREG.md`; erratum kept as audit record; reported pushed in umpire by owner.
+- No card ratification performed by this note; owner decisions Q1–Q5 (G3/D19 as applicable) remain open.
+
+## Claim ceiling
+
+No cost, cost-saving, paging-quality, model-quality, safety, availability, redaction, or determinism claim. Page-table derivation determinism only where stated elsewhere; model output determinism never. `never_observed` remains right-censored. External/research claims are as tiered in source cards/errata.
