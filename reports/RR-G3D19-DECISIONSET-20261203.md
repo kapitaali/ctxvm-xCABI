@@ -1,6 +1,6 @@
 # RR-G3D19-DECISIONSET-20261203 — owner direction: G3/D19 errata facts + recommendations
 
-**Status:** recorded decision/direction set (research-lane note). **B items are NOT ratified — owner decides** where marked, except Q1/Q2/Q3/Q4/Q5 below. No spec/schema/codec/validator/vector/adapter/corpus/installed-copy edit, no run, no spend, no push performed by this note.
+**Status:** recorded decision/direction set (research-lane note). **B items are NOT ratified — owner decides** where marked, except G3 Q1–Q5 and D19 Q1 below. No spec/schema/codec/validator/vector/adapter/corpus/installed-copy edit, no run, no spend, no push performed by this note.
 **Date recorded:** 2026-12-04. **Decision direction date:** 2026-12-03 ("go with these: A/B").
 **Provenance:** user-provided A/B set in-session; errata/cards verified against disk in prior steps. D19 fold committed ctxvm `aeabc3f`; G3 fold reported pushed in umpire by owner. Q2 plan committed ctxvm `e3ff28e`. Q4 budget recommendation recorded/ratified 2026-12-04. Q5 ratification record committed umpire `deb9da1` (2026-12-04).
 
@@ -16,7 +16,7 @@
 ### Shared
 - Both PROPOSED; claim ceiling; no push/spend/live; owner-gated; originals auditable + errata separate/folded as audit records. research/** read-only.
 
-## B. Uncontested recommendations (working direction; NOT ratified — owner still decides except Q1/Q2/Q3/Q4/Q5)
+## B. Uncontested recommendations (working direction; NOT ratified — owner still decides except G3 Q1–Q5 and D19 Q1)
 
 ### G3
 1. Reconcile margin scale: 0.02 absolute in each metric's own units; 2 pt on ECE; §1↔§6 (E1).
@@ -39,7 +39,7 @@
 1. Ruling reaffirmed; no reopening.
 2. Naming advice: fact-named; `omittedPages` (not evicted/dropped), `scopedView`+version/registry, call zero-based, nested-vs-flat chosen; G4 redaction; `schemaVersion`.
 3. OMITTED-WHEN-UNKNOWN first-class; audit/replay `before−after==Σ removed ±tol`; checksum≠attestation.
-4. Research leaning Option 1 grain / Option 2 fact — no decision.
+4. **Q1 RATIFIED (owner, 2026-12-04):** extend existing per-call `call.meta` verb with an optional omissions field (third option; dominates Option 1/2). Per-call grain preserved; fail-closed checks row-local (`missing entry for call with before>budget` = failure; `before-after == Σ removed` within tolerance when known). No new verb; sealed v0.1 verb set unchanged. RFC-0.1 additive field change requiring law-2 touchpoints (Rust model before `ts`, codec `FIELD_ALLOWLIST`, v0.1 schema `additionalProperties:false`, version/check gate/validator negative as applicable, conformance vector); `ts` remains last. One absence level: field omitted = unknown; present = known (empty list = known zero). Explicit omission entry `$def` required (C1). `call` index not required for same-row join (omission lives on `call.meta`) but may be added as explicit additive field if desired (Q2/Q5 scope). Rationale: same row-local grain as new-verb option without new verb/join complexity; matches R3 omitted-when-not-reported precedent.
 5. Tolerance recommendation: 0 same engine+tokenizer. (Q3 owner)
 6. Ordering: hermes instrument → wire → adapter → scoped-view. (Q5 owner)
 7. Separate hermes instrument; then impl card; ts-last + 5 touchpoints + conformance; no `residentTokens` change.
@@ -55,7 +55,8 @@
 - G3 Q4 ratified by owner (2026-12-04): capture budget cap in decisions (not minutes). Default per-set cap 450 decisions; whole-run cap 2,200 decisions at K=5 (covers Q2/D5 2:1@h=4 = 2,160; ≈5–8 h pinned-server wall-clock; $0 CPU-only). §7 wording corrected to measured rate 10.8–12.6 s/decision (W9 32m20s/180; corpus-v3 6060.5s/480); W9-TRANSFER ~18 min/arm is estimate, not measurement. Stop unit = set capture; owner runs pinned local CPU server; resume per set with manifest/checksums committed before next set; budget ledger measured per set via `capture.meta.json`. Prereqs: freeze fit:held-out ratio (Q2 D5 gives 2:1) and confirm §2 host pin for serving machine pre-run.
 - G3 Q5 ratified by owner (2026-12-04): placement confirmed (umpire `design/`); prereg date stays 2026-12-02; ratification date 2026-12-04. Ratification record `design/W9-G3-RATIFICATION-20261204.md` committed in umpire (`deb9da1`) with prereg header/§9 Q5 answer appended. Governance gate closed only; no capture/decode/evaluator run/model call/spend authorized; corpus/evaluator remain open execution gates.
 - G3 Q2 plan amendments A1–A4 ratified by owner (2026-12-04) per `reports/RR-G3-CORPUS-RECOMMENDATION-20261204.md`: A1 roster freeze pre-decode (add-only), A2 policy population+limitations block, A3 selection rule written before authoring, A4 manifest author/reviewer/blind/independence/attested_on fields (A4 caveat: visible not verified; D10/D1 ceiling remains). O1/O2 remain open (developer-lane authoring conditions; pre-freeze size-up/cap reset conditions).
-- D19 Q1–Q5 remain open; G3 O1/O2 remain open.
+- D19 Q1 ratified by owner (2026-12-04): extend existing per-call `call.meta` with optional omissions field (third option; no new verb; row-local per-call grain; R3 omitted-when-not-reported precedent; law-2 touchpoints required).
+- D19 Q2–Q5 remain open; G3 O1/O2 remain open.
 
 ## Recorded (2026-12-04) — Q2 (corpus)
 
@@ -110,6 +111,12 @@
 - **A4 RATIFIED WITH CAVEAT (owner, 2026-12-04):** manifest carries per-set `authored_by`, `reviewed_by`, `blind_to_artifact_output`, independence tag, `attested_on`. **Caveat:** provenance fields make independence visible, not verified (no DB attestation/TEE/trust support; self-report tamperable); single-author claim ceiling (D10/D1) remains attached; checksum≠attestation.
 - **O1/O2 remain open (owner decisions):** O1 developer-lane authoring only with lane clearance + evaluation independence (prereg §3.2.2) + single-author claim ceiling when applicable. O2 size-up only pre-freeze, condition written before authoring, Q4 cap re-set; never in-run.
 - **Source:** `reports/RR-G3-CORPUS-RECOMMENDATION-20261204.md` (amendments card).
+
+## Recorded (2026-12-04) — D19 Q1 (placement / grain)
+
+- **Ratified (owner, 2026-12-04):** extend existing per-call `call.meta` verb with an optional omissions field (**third option**, chosen over Option 1 turn-scoped container and Option 2 new per-call verb). Rationale: preserves per-call grain and makes fail-closed checks row-local without a new verb or cross-row join; aligns with R3 omitted-when-not-reported precedent; smaller additive surface than new verb.
+- **Constraints:** RFC-0.1 additive only; law-2 touchpoints required (Rust model before `ts`, codec `FIELD_ALLOWLIST`, v0.1 schema `additionalProperties:false`, version/check gate/validator negative as applicable, conformance vector). `ts` last. Sealed v0 unchanged. No change to `residentTokens` / `turn.render.evictedTokens` meaning.
+- **Semantics to carry into Q2–Q5:** one absence level (field omitted = unknown; present = known, empty list = known zero); explicit omission entry `$def` required (C1, no shape guessing); `call` index not required for same-row join but may be considered explicitly; D19 Q2–Q5 still open.
 
 ## Claim ceiling
 
