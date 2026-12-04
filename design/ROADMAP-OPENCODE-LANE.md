@@ -876,7 +876,7 @@ pin true every card close.
   runs before it is.
   *Done when:* a preregistration card exists (umpire-side, referee-checkable, with frozen
   thresholds + parse code) dated AFTER the owner approves the design.
-  *Owner:* design APPROVED 2026-11-18 (`reports/RR-G3APPROVE-20261118.md`); prereg card still owed, dated after approval.
+  *Owner:* design APPROVED 2026-11-18 (`reports/RR-G3APPROVE-20261118.md`); prereg Q1–Q5 ratified 2026-12-04 (umpire `deb9da1`, `design/W9-G3-RATIFICATION-20261204.md`; governance gate only — corpus/evaluator/capture separately owner-authorized).
 
 - [x] **G4. (done 2026-11-19, `9e755d4`, `RR-REDACTIMPL-20261119`; verified `056fd94`, `RR-REDACTIMPL-REVIEW`) Redaction carrier.** `design/redaction-block.md` (owner-cleared placement,
   sidecar-first, P3's D14 answered) — build starts only at the owner's word; the silent
