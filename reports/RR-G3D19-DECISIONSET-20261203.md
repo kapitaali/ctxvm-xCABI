@@ -1,6 +1,6 @@
 # RR-G3D19-DECISIONSET-20261203 — owner direction: G3/D19 errata facts + recommendations
 
-**Status:** recorded decision/direction set (research-lane note). **B items are NOT ratified — owner decides** where marked. No spec/schema/codec/validator/vector/adapter/corpus/installed-copy edit, no run, no spend, no push performed by this note.
+**Status:** recorded decision/direction set (research-lane note). **B items are NOT ratified — owner decides** where marked, except Q1 below. No spec/schema/codec/validator/vector/adapter/corpus/installed-copy edit, no run, no spend, no push performed by this note.
 **Date recorded:** 2026-12-04. **Decision direction date:** 2026-12-03 ("go with these: A/B").
 **Provenance:** user-provided A/B set in-session; errata/cards verified against disk in prior steps. D19 fold committed ctxvm `aeabc3f`; G3 fold reported pushed in umpire by owner.
 
@@ -22,7 +22,7 @@
 1. Reconcile margin scale: 0.02 absolute in each metric's own units; 2 pt on ECE; §1↔§6 (E1).
 2. Per-metric margin ratification: ECE 0.02 inherited-P5; Brier/log-loss 0.02 not P5-derived.
 3. `isotonic_apply` apply-path pin (E2); `calibration_tools.py` sha; live `decide(calibration=…)` = separate arm.
-4. Reconciled Q1: ratify equivalence-bound while keeping measurement comparability; honestly flagged not inheriting transfer_eval non-inferiority. (earlier "keep non-inferiority" rescinded.)
+4. **Q1 RATIFIED (owner, 2026-12-04):** equivalence-bound rule (§6.1) with per-set results primary; margin per metric: ECE 0.02 absolute inherited P5; Brier/log-loss 0.02 absolute proposed by card, not P5-derived. Non-inferiority not inherited. (earlier "keep non-inferiority" rescinded.)
 5. Keep K≥5, per-set primary + cluster-support + K=5 caveat; `n≈180(h/2)²`.
 6. Corpus construction rules (independence-blind, checksummed, per-set split, `calibration/g3`, manifest); motivation (shift decay / benchmark lottery).
 7. Frozen inputs + hash + `sha256sum -c` + drift/censoring abort + hash-pinned evaluator modes + deviation honesty + claim ceiling + `RR-W9G3`.
@@ -42,7 +42,7 @@
 
 - D19 erratum E1–E3 folded into `design/CTXVM-D19-OMISSION-WIRE-CARD-20261202.md`; erratum kept as audit record `design/CTXVM-D19-OMISSION-WIRE-CARD-ERRATUM-20261203.md`; committed ctxvm `aeabc3f`.
 - G3 erratum E1–E4 folded into `~/Documents/umpire/design/W9-G3-PREREG.md`; erratum kept as audit record; reported pushed in umpire by owner.
-- No card ratification performed by this note; owner decisions Q1–Q5 (G3/D19 as applicable) remain open.
+- G3 Q1 ratified by owner (2026-12-04); G3 Q2–Q5 and D19 Q1–Q5 remain open.
 
 ## Claim ceiling
 
