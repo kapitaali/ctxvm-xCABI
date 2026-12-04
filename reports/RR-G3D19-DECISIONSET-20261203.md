@@ -1,8 +1,8 @@
 # RR-G3D19-DECISIONSET-20261203 — owner direction: G3/D19 errata facts + recommendations
 
-**Status:** recorded decision/direction set (research-lane note). **B items are NOT ratified — owner decides** where marked, except Q1/Q2/Q3/Q4 below. No spec/schema/codec/validator/vector/adapter/corpus/installed-copy edit, no run, no spend, no push performed by this note.
+**Status:** recorded decision/direction set (research-lane note). **B items are NOT ratified — owner decides** where marked, except Q1/Q2/Q3/Q4/Q5 below. No spec/schema/codec/validator/vector/adapter/corpus/installed-copy edit, no run, no spend, no push performed by this note.
 **Date recorded:** 2026-12-04. **Decision direction date:** 2026-12-03 ("go with these: A/B").
-**Provenance:** user-provided A/B set in-session; errata/cards verified against disk in prior steps. D19 fold committed ctxvm `aeabc3f`; G3 fold reported pushed in umpire by owner. Q2 plan committed ctxvm `e3ff28e`. Q4 budget recommendation recorded/ratified 2026-12-04.
+**Provenance:** user-provided A/B set in-session; errata/cards verified against disk in prior steps. D19 fold committed ctxvm `aeabc3f`; G3 fold reported pushed in umpire by owner. Q2 plan committed ctxvm `e3ff28e`. Q4 budget recommendation recorded/ratified 2026-12-04. Q5 ratification record committed umpire `deb9da1` (2026-12-04).
 
 ## A. Uncontested confirmed facts (no dispute; verified vs repo/disk)
 
@@ -16,7 +16,7 @@
 ### Shared
 - Both PROPOSED; claim ceiling; no push/spend/live; owner-gated; originals auditable + errata separate/folded as audit records. research/** read-only.
 
-## B. Uncontested recommendations (working direction; NOT ratified — owner still decides except Q1/Q2/Q3/Q4)
+## B. Uncontested recommendations (working direction; NOT ratified — owner still decides except Q1/Q2/Q3/Q4/Q5)
 
 ### G3
 1. Reconcile margin scale: 0.02 absolute in each metric's own units; 2 pt on ECE; §1↔§6 (E1).
@@ -33,6 +33,7 @@
 7. **Q4 RATIFIED (owner, 2026-12-04):** capture budget/who runs pinned server. **Cap in decisions, not minutes** (rate is machine/row-dependent). Default: **per-set cap 450 decisions; whole-run cap 2,200 decisions** at K=5 (covers Q2/D5 2:1@h=4 = 2,160; ≈5–8 h pinned-server wall-clock; $0 monetary spend, CPU-only, no rented GPU). Set the number after Q2/before first decode and record it in the corpus manifest; post-capture-start cap change = deviation (§7). **§7 wording fix:** budget by measured rate **10.8–12.6 s/decision** on pinned CPU runner (W9 run 32 min 20 s for 180 decisions, `RR-W9TRANSFER-20261101.md:3-5`; corpus-v3 6060.5 s for 480 decisions) — `W9-TRANSFER.md:44` “~18 min/arm” is an estimate, not a measurement. **Stop/resume:** stop unit is a **set capture** (not arm); per-set cap overrun => set not run and counts against corpus (§4.3); run cap overrun => run stops and corpus reported incomplete. **Who runs:** owner runs the pinned local CPU server (does not survive reboot). Resume granularity = one set (each set’s decisions+manifest+checksums committed before next set starts; reboot costs at most one set). Budget ledger measured, not estimated: each set’s `capture.meta.json` (`umpire-calibration-capture/0.1`) records wall_seconds/captured/latency/pin/host hashes; re-quote wall-clock after set 1. **Prereqs (not Q4):** freeze fit:held-out ratio in corpus plan/§3.2.4 (Q2 D5 gives 2:1) and confirm §2 machine pin (`host_sha256:1e769fcd99223f5a`) for the actual serving machine pre-run.
 8. Frozen inputs + hash + `sha256sum -c` + drift/censoring abort + hash-pinned evaluator modes + deviation honesty + claim ceiling + `RR-W9G3`.
 9. E3 typos; E4 wording.
+10. **Q5 RATIFIED (owner, 2026-12-04):** placement confirmed (umpire `design/`). The prereg card's date stays **2026-12-02** (not rewritten); ratification date is **2026-12-04**. Object of ratification: `design/W9-G3-PREREG.md` as of 2026-12-02 (`ef9a651`) as amended by `design/W9-G3-PREREG-ERRATUM-20261203.md` (E1–E4) and Q1–Q5 answers of record in `design/W9-G3-RATIFICATION-20261204.md` (umpire) and this ctxvm decision set. Q2 corpus plan = `design/W9-G3-CORPUS-PLAN-20261204.md`. Ratification closes the governance gate only; it authorises no capture/decode/evaluator run/model call/spend (§3.4/§3.5 still bind). G3 “Done when” becomes satisfiable under the parse-code-contract reading; evaluator-code existence and corpus authoring remain open execution gates (separately owner-authorized).
 
 ### D19
 1. Ruling reaffirmed; no reopening.
@@ -52,7 +53,8 @@
 - G3 Q2 ratified by owner (2026-12-04): default corpus plan accepted as `reports/RR-G3-CORPUS-PLAN-20261204.md` (`e3ff28e`) D1–D10 (see B.6 and "Recorded — Q2"). Execution (actual sets/capture/decode/spend) remains separately owner-authorized; independence/single-author cap and UNMEASURED authoring time carried by the plan.
 - G3 Q3 ratified by owner (2026-12-04): keep K >= 5, per-set results primary, cluster interval supporting. Floor coupled to row budget: K sets require >= K*100 held-out rows (sizing n ≈ 180*(h/2)^2 applied to total). Higher K requires more rows or sets are not evaluable and count against corpus. Per-set points+intervals published beside aggregate; no aggregate-only PASS (all K evaluated, no set point Δ > +0.04, no set worse-than-raw beyond margin). Power remains unmeasurable until Q2 corpus exists; cluster-bootstrap theory UNVERIFIED in DB.
 - G3 Q4 ratified by owner (2026-12-04): capture budget cap in decisions (not minutes). Default per-set cap 450 decisions; whole-run cap 2,200 decisions at K=5 (covers Q2/D5 2:1@h=4 = 2,160; ≈5–8 h pinned-server wall-clock; $0 CPU-only). §7 wording corrected to measured rate 10.8–12.6 s/decision (W9 32m20s/180; corpus-v3 6060.5s/480); W9-TRANSFER ~18 min/arm is estimate, not measurement. Stop unit = set capture; owner runs pinned local CPU server; resume per set with manifest/checksums committed before next set; budget ledger measured per set via `capture.meta.json`. Prereqs: freeze fit:held-out ratio (Q2 D5 gives 2:1) and confirm §2 host pin for serving machine pre-run.
-- G3 Q5 and D19 Q1–Q5 remain open.
+- G3 Q5 ratified by owner (2026-12-04): placement confirmed (umpire `design/`); prereg date stays 2026-12-02; ratification date 2026-12-04. Ratification record `design/W9-G3-RATIFICATION-20261204.md` committed in umpire (`deb9da1`) with prereg header/§9 Q5 answer appended. Governance gate closed only; no capture/decode/evaluator run/model call/spend authorized; corpus/evaluator remain open execution gates.
+- D19 Q1–Q5 remain open.
 
 ## Recorded (2026-12-04) — Q2 (corpus)
 
@@ -92,6 +94,12 @@
 - **Measured-rate basis / §7 wording fix:** 10.8–12.6 s/decision on pinned CPU runner (W9 run 32 min 20 s for 180 decisions, `RR-W9TRANSFER-20261101.md:3-5`; corpus-v3 6060.5 s for 480 decisions). `W9-TRANSFER.md:44` “~18 min/arm” is an estimate, not a measurement.
 - **Stop/resume:** stop unit is a **set capture** (not arm). Per-set cap overrun => set not run and counts against corpus (§4.3); run cap overrun => run stops and corpus reported incomplete. Owner runs pinned local CPU server (no reboot survival). Resume granularity = one set; each set’s decisions+manifest+checksums committed before next set starts. Budget ledger measured per set via `capture.meta.json` (`umpire-calibration-capture/0.1`, wall_seconds/captured/latency/pin/host hashes); re-quote wall-clock after set 1.
 - **Prereqs (not Q4):** freeze fit:held-out ratio in corpus plan/§3.2.4 (Q2 D5 gives 2:1) and confirm §2 machine pin (`host_sha256:1e769fcd99223f5a`) for the actual serving machine pre-run.
+
+## Recorded (2026-12-04) — Q5 (placement / ratification)
+
+- **Ratified (2026-12-04):** placement confirmed (umpire `design/`). Prereg card date stays **2026-12-02** (not rewritten); ratification date is **2026-12-04**.
+- **Object:** `design/W9-G3-PREREG.md` as of 2026-12-02 (`ef9a651`) as amended by `design/W9-G3-PREREG-ERRATUM-20261203.md` (E1–E4), plus Q1–Q5 answers of record in umpire `design/W9-G3-RATIFICATION-20261204.md` and this decision set; Q2 corpus plan `design/W9-G3-CORPUS-PLAN-20261204.md`.
+- **Effect/limits:** closes governance gate only. No capture/decode/evaluator run/model call/spend authorized; §3.4 corpus freeze and §3.5 hash-pinned evaluator still bind; actual sets/capture/decode remain separately owner-authorized. G3 “Done when” satisfiable under parse-code-contract reading; evaluator-code existence and corpus authoring remain open execution gates.
 
 ## Claim ceiling
 
