@@ -28,7 +28,7 @@
    2. **K=5 cluster bootstrap nearly degenerate:** per-set results primary; aggregate cluster interval supporting only. Cluster bootstrap external stats citation needed (UNVERIFIED in research DB).
    3. **+0.04 per-set guard not formal multiplicity correction:** anti-masking guard only; prereg must not claim Bonferroni/Holm/FDR multiplicity control (UNVERIFIED in research DB).
    4. **TOST/equivalence-vs-non-inferiority machinery UNVERIFIED in DB (0 hits):** repo evidence (P5 A1 +4.7pt outside margin) motivates rule change; statistical machinery needs external citation at ratification/use.
-5. Keep K≥5, per-set primary + cluster-support + K=5 caveat; `n≈180(h/2)²`.
+5. **Q3 ENDORSED (owner direction, 2026-12-04):** keep K≥5, per-set primary + cluster-support + K=5 caveat. Floor coupled to row budget: K sets require ≥ K×100 held-out rows; `n≈180(h/2)²` applied to total. Raising K without rows makes sets not evaluable/count against corpus. Per-set points+intervals published beside aggregate; no aggregate-only PASS. Power unmeasurable until Q2 corpus exists; cluster-bootstrap theory UNVERIFIED in DB.
 6. Corpus construction rules (independence-blind, checksummed, per-set split, `calibration/g3`, manifest); motivation (shift decay / benchmark lottery).
 7. Frozen inputs + hash + `sha256sum -c` + drift/censoring abort + hash-pinned evaluator modes + deviation honesty + claim ceiling + `RR-W9G3`.
 8. E3 typos; E4 wording.
@@ -47,9 +47,10 @@
 
 - D19 erratum E1–E3 folded into `design/CTXVM-D19-OMISSION-WIRE-CARD-20261202.md`; erratum kept as audit record `design/CTXVM-D19-OMISSION-WIRE-CARD-ERRATUM-20261203.md`; committed ctxvm `aeabc3f`.
 - G3 erratum E1–E4 folded into `~/Documents/umpire/design/W9-G3-PREREG.md`; erratum kept as audit record; reported pushed in umpire by owner.
-- G3 Q1 ratified by owner (2026-12-04).
+- G3 Q1 ratified by owner (2026-12-04) (see B.4 qualifications).
 - G3 Q2 partial direction (2026-12-04): developer lanes may author label sets too, but based on research lane's recommendation. Still open: full independence rule, cost, where authored (umpire/outside), set count/floor confirmation, and the actual ≥5-set corpus/manifest. Independence constraint remains binding: sets authored blind to artifact calibrated output; authoring/review by people who did not run evaluation.
-- G3 Q3–Q5 and D19 Q1–Q5 remain open.
+- G3 Q3 endorsed by owner direction (2026-12-04): keep K >= 5, per-set results primary, cluster interval supporting. Floor coupled to row budget: K sets require >= K*100 held-out rows (sizing n ≈ 180*(h/2)^2 applied to total). Higher K requires more rows or sets are not evaluable and count against corpus. Per-set points+intervals published beside aggregate; no aggregate-only PASS (all K evaluated, no set point Δ > +0.04, no set worse-than-raw beyond margin). Power remains unmeasurable until Q2 corpus exists; cluster-bootstrap theory UNVERIFIED in DB.
+- G3 Q4–Q5 and D19 Q1–Q5 remain open.
 
 ## Claim ceiling
 
