@@ -1,8 +1,8 @@
 # RR-G3D19-DECISIONSET-20261203 — owner direction: G3/D19 errata facts + recommendations
 
-**Status:** recorded decision/direction set (research-lane note). **B items are NOT ratified — owner decides** where marked, except Q1 below. No spec/schema/codec/validator/vector/adapter/corpus/installed-copy edit, no run, no spend, no push performed by this note.
+**Status:** recorded decision/direction set (research-lane note). **B items are NOT ratified — owner decides** where marked, except Q1/Q2 below. No spec/schema/codec/validator/vector/adapter/corpus/installed-copy edit, no run, no spend, no push performed by this note.
 **Date recorded:** 2026-12-04. **Decision direction date:** 2026-12-03 ("go with these: A/B").
-**Provenance:** user-provided A/B set in-session; errata/cards verified against disk in prior steps. D19 fold committed ctxvm `aeabc3f`; G3 fold reported pushed in umpire by owner.
+**Provenance:** user-provided A/B set in-session; errata/cards verified against disk in prior steps. D19 fold committed ctxvm `aeabc3f`; G3 fold reported pushed in umpire by owner. Q2 plan committed ctxvm `e3ff28e`.
 
 ## A. Uncontested confirmed facts (no dispute; verified vs repo/disk)
 
@@ -16,7 +16,7 @@
 ### Shared
 - Both PROPOSED; claim ceiling; no push/spend/live; owner-gated; originals auditable + errata separate/folded as audit records. research/** read-only.
 
-## B. Uncontested recommendations (working direction; NOT ratified — owner still decides)
+## B. Uncontested recommendations (working direction; NOT ratified — owner still decides except Q1/Q2)
 
 ### G3
 1. Reconcile margin scale: 0.02 absolute in each metric's own units; 2 pt on ECE; §1↔§6 (E1).
@@ -29,7 +29,7 @@
    3. **+0.04 per-set guard not formal multiplicity correction:** anti-masking guard only; prereg must not claim Bonferroni/Holm/FDR multiplicity control (UNVERIFIED in research DB).
    4. **TOST/equivalence-vs-non-inferiority machinery UNVERIFIED in DB (0 hits):** repo evidence (P5 A1 +4.7pt outside margin) motivates rule change; statistical machinery needs external citation at ratification/use.
 5. **Q3 ENDORSED (owner direction, 2026-12-04):** keep K≥5, per-set primary + cluster-support + K=5 caveat. Floor coupled to row budget: K sets require ≥ K×100 held-out rows; `n≈180(h/2)²` applied to total. Raising K without rows makes sets not evaluable/count against corpus. Per-set points+intervals published beside aggregate; no aggregate-only PASS. Power unmeasurable until Q2 corpus exists; cluster-bootstrap theory UNVERIFIED in DB.
-6. Corpus construction rules (independence-blind, checksummed, per-set split, `calibration/g3`, manifest); motivation (shift decay / benchmark lottery).
+6. **Q2 RATIFIED (owner, 2026-12-04):** default corpus plan accepted as `reports/RR-G3-CORPUS-PLAN-20261204.md` (`e3ff28e`) D1–D10 (author/review; blind independence; in-umpire `calibration/g3/<set_id>/` with external-import path; distinct 2–5 label vocab/disjoint rows; K=5×432 rows=2,160 decisions [144 held-out + 288 fit/set; ≈6.5–7.6 h, $0 capture]; stratified split with per-set derived seed; per-set files+manifest+checksums; compute cost measured / authoring+review time UNMEASURED; 6 acceptance gates before first decode; claim ceiling). Corpus construction rules/motivation subsumed by D1–D10. Execution (actual sets/capture/decode/spend) remains separately owner-authorized.
 7. Frozen inputs + hash + `sha256sum -c` + drift/censoring abort + hash-pinned evaluator modes + deviation honesty + claim ceiling + `RR-W9G3`.
 8. E3 typos; E4 wording.
 
@@ -48,7 +48,7 @@
 - D19 erratum E1–E3 folded into `design/CTXVM-D19-OMISSION-WIRE-CARD-20261202.md`; erratum kept as audit record `design/CTXVM-D19-OMISSION-WIRE-CARD-ERRATUM-20261203.md`; committed ctxvm `aeabc3f`.
 - G3 erratum E1–E4 folded into `~/Documents/umpire/design/W9-G3-PREREG.md`; erratum kept as audit record; reported pushed in umpire by owner.
 - G3 Q1 ratified by owner (2026-12-04) (see B.4 qualifications).
-- G3 Q2 partial direction (2026-12-04): developer lanes may author label sets too, but based on research lane's recommendation. Still open: full independence rule, cost, where authored (umpire/outside), set count/floor confirmation, and the actual ≥5-set corpus/manifest. Independence constraint remains binding: sets authored blind to artifact calibrated output; authoring/review by people who did not run evaluation.
+- G3 Q2 ratified by owner (2026-12-04): default corpus plan accepted as `reports/RR-G3-CORPUS-PLAN-20261204.md` (`e3ff28e`) D1–D10 (see B.6 and "Recorded — Q2"). Execution (actual sets/capture/decode/spend) remains separately owner-authorized; independence/single-author cap and UNMEASURED authoring time carried by the plan.
 - G3 Q3 endorsed by owner direction (2026-12-04): keep K >= 5, per-set results primary, cluster interval supporting. Floor coupled to row budget: K sets require >= K*100 held-out rows (sizing n ≈ 180*(h/2)^2 applied to total). Higher K requires more rows or sets are not evaluable and count against corpus. Per-set points+intervals published beside aggregate; no aggregate-only PASS (all K evaluated, no set point Δ > +0.04, no set worse-than-raw beyond margin). Power remains unmeasurable until Q2 corpus exists; cluster-bootstrap theory UNVERIFIED in DB.
 - G3 Q4–Q5 and D19 Q1–Q5 remain open.
 
