@@ -23,6 +23,11 @@
 2. Per-metric margin ratification: ECE 0.02 inherited-P5; Brier/log-loss 0.02 not P5-derived.
 3. `isotonic_apply` apply-path pin (E2); `calibration_tools.py` sha; live `decide(calibration=…)` = separate arm.
 4. **Q1 RATIFIED (owner, 2026-12-04):** equivalence-bound rule (§6.1) with per-set results primary; margin per metric: ECE 0.02 absolute inherited P5; Brier/log-loss 0.02 absolute proposed by card, not P5-derived. Non-inferiority not inherited. (earlier "keep non-inferiority" rescinded.)
+   Qualifications riding with ratification:
+   1. **Per-metric scale/stringency:** +0.02 absolute in each metric's own units (E1). Only ECE 0.02 (=2 ECE points) has P5 precedent (`RR-P5CAL:60`); Brier/log-loss 0.02 not P5-derived. Brier points are squared-probability units, not commensurable with ECE points; primary-Brier with ECE-secondary inverts evidence basis — labeled as proposal.
+   2. **K=5 cluster bootstrap nearly degenerate:** per-set results primary; aggregate cluster interval supporting only. Cluster bootstrap external stats citation needed (UNVERIFIED in research DB).
+   3. **+0.04 per-set guard not formal multiplicity correction:** anti-masking guard only; prereg must not claim Bonferroni/Holm/FDR multiplicity control (UNVERIFIED in research DB).
+   4. **TOST/equivalence-vs-non-inferiority machinery UNVERIFIED in DB (0 hits):** repo evidence (P5 A1 +4.7pt outside margin) motivates rule change; statistical machinery needs external citation at ratification/use.
 5. Keep K≥5, per-set primary + cluster-support + K=5 caveat; `n≈180(h/2)²`.
 6. Corpus construction rules (independence-blind, checksummed, per-set split, `calibration/g3`, manifest); motivation (shift decay / benchmark lottery).
 7. Frozen inputs + hash + `sha256sum -c` + drift/censoring abort + hash-pinned evaluator modes + deviation honesty + claim ceiling + `RR-W9G3`.
