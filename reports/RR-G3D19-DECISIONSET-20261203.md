@@ -54,7 +54,8 @@
 - G3 Q3 ratified by owner (2026-12-04): keep K >= 5, per-set results primary, cluster interval supporting. Floor coupled to row budget: K sets require >= K*100 held-out rows (sizing n ≈ 180*(h/2)^2 applied to total). Higher K requires more rows or sets are not evaluable and count against corpus. Per-set points+intervals published beside aggregate; no aggregate-only PASS (all K evaluated, no set point Δ > +0.04, no set worse-than-raw beyond margin). Power remains unmeasurable until Q2 corpus exists; cluster-bootstrap theory UNVERIFIED in DB.
 - G3 Q4 ratified by owner (2026-12-04): capture budget cap in decisions (not minutes). Default per-set cap 450 decisions; whole-run cap 2,200 decisions at K=5 (covers Q2/D5 2:1@h=4 = 2,160; ≈5–8 h pinned-server wall-clock; $0 CPU-only). §7 wording corrected to measured rate 10.8–12.6 s/decision (W9 32m20s/180; corpus-v3 6060.5s/480); W9-TRANSFER ~18 min/arm is estimate, not measurement. Stop unit = set capture; owner runs pinned local CPU server; resume per set with manifest/checksums committed before next set; budget ledger measured per set via `capture.meta.json`. Prereqs: freeze fit:held-out ratio (Q2 D5 gives 2:1) and confirm §2 host pin for serving machine pre-run.
 - G3 Q5 ratified by owner (2026-12-04): placement confirmed (umpire `design/`); prereg date stays 2026-12-02; ratification date 2026-12-04. Ratification record `design/W9-G3-RATIFICATION-20261204.md` committed in umpire (`deb9da1`) with prereg header/§9 Q5 answer appended. Governance gate closed only; no capture/decode/evaluator run/model call/spend authorized; corpus/evaluator remain open execution gates.
-- D19 Q1–Q5 remain open.
+- G3 Q2 plan amendments A1–A4 ratified by owner (2026-12-04) per `reports/RR-G3-CORPUS-RECOMMENDATION-20261204.md`: A1 roster freeze pre-decode (add-only), A2 policy population+limitations block, A3 selection rule written before authoring, A4 manifest author/reviewer/blind/independence/attested_on fields (A4 caveat: visible not verified; D10/D1 ceiling remains). O1/O2 remain open (developer-lane authoring conditions; pre-freeze size-up/cap reset conditions).
+- D19 Q1–Q5 remain open; G3 O1/O2 remain open.
 
 ## Recorded (2026-12-04) — Q2 (corpus)
 
@@ -100,6 +101,15 @@
 - **Ratified (2026-12-04):** placement confirmed (umpire `design/`). Prereg card date stays **2026-12-02** (not rewritten); ratification date is **2026-12-04**.
 - **Object:** `design/W9-G3-PREREG.md` as of 2026-12-02 (`ef9a651`) as amended by `design/W9-G3-PREREG-ERRATUM-20261203.md` (E1–E4), plus Q1–Q5 answers of record in umpire `design/W9-G3-RATIFICATION-20261204.md` and this decision set; Q2 corpus plan `design/W9-G3-CORPUS-PLAN-20261204.md`.
 - **Effect/limits:** closes governance gate only. No capture/decode/evaluator run/model call/spend authorized; §3.4 corpus freeze and §3.5 hash-pinned evaluator still bind; actual sets/capture/decode remain separately owner-authorized. G3 “Done when” satisfiable under parse-code-contract reading; evaluator-code existence and corpus authoring remain open execution gates.
+
+## Recorded (2026-12-04) — Q2 plan amendments A1–A4 (corpus construction)
+
+- **A1 RATIFIED (owner, 2026-12-04):** freeze set roster before first decode; manifest lists K set ids/populations/vocabularies/diversity rationale; add-only, never replace (no set dropped for inconvenience; prereg §6.3 / D9 gate).
+- **A2 RATIFIED (owner, 2026-12-04):** each set `policy.md` ends with population + limitations block (makes per-set rows interpretable; separates label-set vs domain result).
+- **A3 RATIFIED (owner, 2026-12-04):** set-selection rule written down before authoring and stored with manifest (no selection based on artifact behavior; closes roster-level gap).
+- **A4 RATIFIED WITH CAVEAT (owner, 2026-12-04):** manifest carries per-set `authored_by`, `reviewed_by`, `blind_to_artifact_output`, independence tag, `attested_on`. **Caveat:** provenance fields make independence visible, not verified (no DB attestation/TEE/trust support; self-report tamperable); single-author claim ceiling (D10/D1) remains attached; checksum≠attestation.
+- **O1/O2 remain open (owner decisions):** O1 developer-lane authoring only with lane clearance + evaluation independence (prereg §3.2.2) + single-author claim ceiling when applicable. O2 size-up only pre-freeze, condition written before authoring, Q4 cap re-set; never in-run.
+- **Source:** `reports/RR-G3-CORPUS-RECOMMENDATION-20261204.md` (amendments card).
 
 ## Claim ceiling
 
