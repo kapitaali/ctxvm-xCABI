@@ -42,7 +42,9 @@
 
 - D19 erratum E1–E3 folded into `design/CTXVM-D19-OMISSION-WIRE-CARD-20261202.md`; erratum kept as audit record `design/CTXVM-D19-OMISSION-WIRE-CARD-ERRATUM-20261203.md`; committed ctxvm `aeabc3f`.
 - G3 erratum E1–E4 folded into `~/Documents/umpire/design/W9-G3-PREREG.md`; erratum kept as audit record; reported pushed in umpire by owner.
-- G3 Q1 ratified by owner (2026-12-04); G3 Q2–Q5 and D19 Q1–Q5 remain open.
+- G3 Q1 ratified by owner (2026-12-04).
+- G3 Q2 partial direction (2026-12-04): developer lanes may author label sets too, but based on research lane's recommendation. Still open: full independence rule, cost, where authored (umpire/outside), set count/floor confirmation, and the actual ≥5-set corpus/manifest. Independence constraint remains binding: sets authored blind to artifact calibrated output; authoring/review by people who did not run evaluation.
+- G3 Q3–Q5 and D19 Q1–Q5 remain open.
 
 ## Claim ceiling
 
