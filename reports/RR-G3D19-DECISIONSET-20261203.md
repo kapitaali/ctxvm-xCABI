@@ -1,6 +1,6 @@
 # RR-G3D19-DECISIONSET-20261203 — owner direction: G3/D19 errata facts + recommendations
 
-**Status:** recorded decision/direction set (research-lane note). **B items are NOT ratified — owner decides** where marked, except G3 Q1–Q5 and D19 Q1–Q2 below. No spec/schema/codec/validator/vector/adapter/corpus/installed-copy edit, no run, no spend, no push performed by this note.
+**Status:** recorded decision/direction set (research-lane note). **B items are NOT ratified — owner decides** where marked, except G3 Q1–Q5 and D19 Q1–Q3 below. No spec/schema/codec/validator/vector/adapter/corpus/installed-copy edit, no run, no spend, no push performed by this note.
 **Date recorded:** 2026-12-04. **Decision direction date:** 2026-12-03 ("go with these: A/B").
 **Provenance:** user-provided A/B set in-session; errata/cards verified against disk in prior steps. D19 fold committed ctxvm `aeabc3f`; G3 fold reported pushed in umpire by owner. Q2 plan committed ctxvm `e3ff28e`. Q4 budget recommendation recorded/ratified 2026-12-04. Q5 ratification record committed umpire `deb9da1` (2026-12-04).
 
@@ -16,7 +16,7 @@
 ### Shared
 - Both PROPOSED; claim ceiling; no push/spend/live; owner-gated; originals auditable + errata separate/folded as audit records. research/** read-only.
 
-## B. Uncontested recommendations (working direction; NOT ratified — owner still decides except G3 Q1–Q5 and D19 Q1–Q2)
+## B. Uncontested recommendations (working direction; NOT ratified — owner still decides except G3 Q1–Q5 and D19 Q1–Q3)
 
 ### G3
 1. Reconcile margin scale: 0.02 absolute in each metric's own units; 2 pt on ECE; §1↔§6 (E1).
@@ -40,7 +40,7 @@
 2. **Q2 RATIFIED (owner, 2026-12-04):** names/shape for Q1 `call.meta` omissions field. Container: **`notSentPages`** (fact-named; avoids `evicted`/`dropped` overload and avoids `omittedPages` collision with R3 “omitted when unknown”). Entry def (new, explicit, C1): **`$defs/omittedPage = { page: {$ref "#/$defs/pageId"}, tokens: {integer>=0} }`** (`additionalProperties:false`) — nested page identity reuses normative `pageId` `{logicalRef,contentHash}` (G4/redaction-friendly, no second identity encoding) + `tokens` for sum check. Per-call index: **`call`** I>=0 zero-based if added (optional additive on `call.meta`; not required for same-row join since omissions live on `call.meta`). Scoped-view export: **`scopedView`**, versioned (version+registry identity per Q4). D-number: **separate** (not folded into D18). Fields camelCase; optional = omitted-when-unknown, never null (R3).
 3. OMITTED-WHEN-UNKNOWN first-class; audit/replay `before−after==Σ removed ±tol`; checksum≠attestation.
 4. **Q1 RATIFIED (owner, 2026-12-04):** extend existing per-call `call.meta` verb with an optional omissions field (third option; dominates Option 1/2). Per-call grain preserved; fail-closed checks row-local (`missing entry for call with before>budget` = failure; `before-after == Σ removed` within tolerance when known). No new verb; sealed v0.1 verb set unchanged. RFC-0.1 additive field change requiring law-2 touchpoints (Rust model before `ts`, codec `FIELD_ALLOWLIST`, v0.1 schema `additionalProperties:false`, version/check gate/validator negative as applicable, conformance vector); `ts` remains last. One absence level: field omitted = unknown; present = known (empty list = known zero). Explicit omission entry `$def` required (C1). `call` index not required for same-row join (omission lives on `call.meta`) but may be added as explicit additive field if desired (Q2/Q5 scope). Rationale: same row-local grain as new-verb option without new verb/join complexity; matches R3 omitted-when-not-reported precedent.
-5. Tolerance recommendation: 0 same engine+tokenizer. (Q3 owner)
+5. **Q3 RATIFIED (owner, 2026-12-04):** per-call sum check tolerance **0** (exact integer equality), same engine + session-pinned `tokenizerId` (`session.open` required; counts tagged per session). Any nonzero residual = conformance violation. Cross-estimator comparison must not gate (telemetry at most); no invented cross-tokenizer numeric bound (UNVERIFIED). Fail-closed independent of tolerance: missing entry for a call with before>budget = failure; unknown/removals-without-list = violation; tolerance never converts missing/unknown into pass.
 6. Ordering: hermes instrument → wire → adapter → scoped-view. (Q5 owner)
 7. Separate hermes instrument; then impl card; ts-last + 5 touchpoints + conformance; no `residentTokens` change.
 8. D19 erratum E1/E2/E3; no other change.
@@ -57,7 +57,8 @@
 - G3 Q2 plan amendments A1–A4 ratified by owner (2026-12-04) per `reports/RR-G3-CORPUS-RECOMMENDATION-20261204.md`: A1 roster freeze pre-decode (add-only), A2 policy population+limitations block, A3 selection rule written before authoring, A4 manifest author/reviewer/blind/independence/attested_on fields (A4 caveat: visible not verified; D10/D1 ceiling remains). O1/O2 remain open (developer-lane authoring conditions; pre-freeze size-up/cap reset conditions).
 - D19 Q1 ratified by owner (2026-12-04): extend existing per-call `call.meta` with optional omissions field (third option; no new verb; row-local per-call grain; R3 omitted-when-not-reported precedent; law-2 touchpoints required).
 - D19 Q2 ratified by owner (2026-12-04): `notSentPages` container on `call.meta`; new `$defs/omittedPage={page:$pageId,tokens:int>=0}` (nested normative page identity); `call` I>=0 zero-based if added (optional); `scopedView` versioned; D-number separate (not D18); camelCase/omitted-when-unknown/never-null.
-- D19 Q3–Q5 remain open; G3 O1/O2 remain open.
+- D19 Q3 ratified by owner (2026-12-04): sum-check tolerance 0 (exact integer equality), same engine + session-pinned `tokenizerId`; cross-estimator must not gate; fail-closed independent of tolerance.
+- D19 Q4–Q5 remain open; G3 O1/O2 remain open.
 
 ## Recorded (2026-12-04) — Q2 (corpus)
 
@@ -124,6 +125,12 @@
 - **Ratified (owner, 2026-12-04), with `notSentPages`:** omissions field on `call.meta` is named **`notSentPages`** (fact-named; avoids evicted/dropped overload and omitted-vs-unknown collision).
 - **Entry shape:** new `$defs/omittedPage = { page: {$ref "#/$defs/pageId"}, tokens: {type:"integer", minimum:0} }`, `additionalProperties:false` (nested normative `pageId` identity + `tokens`; no second identity encoding; G4/redaction-friendly).
 - **Other names/choices:** per-call index **`call`** I>=0 zero-based if added (optional additive on `call.meta`, not required for same-row join); scoped-view export **`scopedView`** versioned (version+registry identity per Q4); D-number **separate** (not folded into D18). Fields camelCase; optional = omitted-when-unknown; never null (R3).
+
+## Recorded (2026-12-04) — D19 Q3 (tolerance)
+
+- **Ratified (owner, 2026-12-04):** per-call sum check is **exact (tolerance 0), integer equality**, within same engine + session-pinned `tokenizerId` (RFC-0 session tokenizer; counts tagged per session). Any nonzero residual is a conformance violation.
+- **Cross-estimator:** must not gate (telemetry at most); no invented numeric cross-tokenizer bound (DB-unverified; token counts tokenizer-dependent).
+- **Fail-closed:** independent of tolerance — missing entry for a call with before>budget = failure; unknown/removals-without-list = violation; no tolerance converts missing/unknown into pass.
 
 ## Claim ceiling
 
