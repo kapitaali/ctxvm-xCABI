@@ -1,6 +1,6 @@
 # RR-G3-CORPUS-RECOMMENDATION-20261204 — **amendments to the ratified G3 corpus plan (D1–D10)**
 
-**Status: A1–A4 RATIFIED (owner, 2026-12-04); O1/O2 remain owner decisions.** G3 **Q1–Q5 are ratified** (2026-12-04) against
+**Status: A1–A4 RATIFIED (owner, 2026-12-04); O1 approved as option with conditions (2026-12-06); O2 remains open.** G3 **Q1–Q5 are ratified** (2026-12-04) against
 `reports/RR-G3-CORPUS-PLAN-20261204.md` (D1–D10, committed `e3ff28e`) and recorded in
 `reports/RR-G3D19-DECISIONSET-20261203.md`. **This card reopens nothing.** It proposed **four
 amendments (A1–A4)** and **two owner decisions (O1–O2)**, and records which of its earlier sections were
@@ -129,7 +129,7 @@ calculation — the same hazard the +0.02 margin would be if it moved after the 
 - **A2 — RATIFIED (owner, 2026-12-04).** Per-set `policy.md` population+limitations block. Rationale: dataset-documentation practice (Longpre arXiv:2411.00266; SQuALITY/Bowman arXiv:2022.emnlp-main.75; ROOTS arXiv:2303.03915; Shankar arXiv:2503.07879); makes per-set rows interpretable and separates label-set vs domain result (prereg §8).
 - **A3 — RATIFIED (owner, 2026-12-04).** Selection rule written down before authoring, stored with manifest. Rationale: converts "do not optimize for artifact performance" to auditable rule; closes roster-level gap left by post-output prohibition (same selective-disclosure evidence as A1). Preregistration-specific literature UNVERIFIED in DB (0 hits), but repo prereg §3.2 already mandates; no external citation required.
 - **A4 — RATIFIED WITH CAVEAT (owner, 2026-12-04).** Named author/reviewer + blind flag + independence tag + `attested_on` in manifest. Rationale: named/dated provenance fields supported (ROOTS; Pearce audit framework arXiv:2503.10965; FM Transparency Index). **Caveat (binding):** DB contains zero attestation/TEE/trust literature and Roger (arXiv:2308.15605) shows tampering defeats self-reported measurement — these fields make independence **visible, not verified**. Single-author claim ceiling (D10/D1) remains attached; fields are provenance, not attestation (checksum≠attestation).
-- **O1 — OPEN (owner decision).** May developer lanes author label sets? Only with: (1) lane clearance, (2) evaluation independence (prereg §3.2.2), (3) single-author claim ceiling when applicable.
+- **O1 — APPROVED AS OPTION (owner, 2026-12-06).** Default remains D1 (owner authors; independent reviewer). Developer-lane authoring allowed only with: (1) lane clearance, (2) evaluation independence (prereg §3.2.2; non-negotiable, self-favor/selection-bias risk), (3) single-author claim ceiling when applicable. Gain is qualified review depth, not a new population/measurement.
 - **O2 — OPEN (owner decision).** May a set be sized up for imbalance/many scopes? Only pre-freeze, condition written before authoring, Q4 cap re-set; never in-run.
 
 ## 5. What is **not** changed by this card
@@ -177,7 +177,7 @@ nothing in G3 is verifiable until the corpus and the hash-pinned evaluator exist
 
 ## 9. Not done here (owner acts)
 
-- A1–A4 ratified (2026-12-04); O1/O2 remain owner decisions. The ratified plan D1–D10 and the prereg are unchanged except A1–A4 now constrain corpus construction as recorded above.
+- A1–A4 ratified (2026-12-04); O1 approved as option with conditions (2026-12-06); O2 remains open. The ratified plan D1–D10 and the prereg are unchanged except A1–A4/O1 conditions now constrain corpus construction as recorded above.
 - No corpus rows, labels or real messages proposed; the actual ≥5 sets remain work for whoever authors them.
 - No write to any prereg, spec, schema, corpus or installed copy; no capture, decode, server start, model
   call or spend; no push by this card.

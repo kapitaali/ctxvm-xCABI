@@ -1,6 +1,6 @@
 # RR-G3D19-DECISIONSET-20261203 — owner direction: G3/D19 errata facts + recommendations
 
-**Status:** recorded decision/direction set (research-lane note). **B items are NOT ratified — owner decides** where marked, except G3 Q1–Q5 and D19 Q1–Q5 below. No spec/schema/codec/validator/vector/adapter/corpus/installed-copy edit, no run, no spend, no push performed by this note.
+**Status:** recorded decision/direction set (research-lane note). **B items are NOT ratified — owner decides** where marked, except G3 Q1–Q5/A1–A4/O1 and D19 Q1–Q5 below. No spec/schema/codec/validator/vector/adapter/corpus/installed-copy edit, no run, no spend, no push performed by this note.
 **Date recorded:** 2026-12-04. **Decision direction date:** 2026-12-03 ("go with these: A/B").
 **Provenance:** user-provided A/B set in-session; errata/cards verified against disk in prior steps. D19 fold committed ctxvm `aeabc3f`; G3 fold reported pushed in umpire by owner. Q2 plan committed ctxvm `e3ff28e`. Q4 budget recommendation recorded/ratified 2026-12-04. Q5 ratification record committed umpire `deb9da1` (2026-12-04).
 
@@ -16,7 +16,7 @@
 ### Shared
 - Both PROPOSED; claim ceiling; no push/spend/live; owner-gated; originals auditable + errata separate/folded as audit records. research/** read-only.
 
-## B. Uncontested recommendations (working direction; NOT ratified — owner still decides except G3 Q1–Q5 and D19 Q1–Q5)
+## B. Uncontested recommendations (working direction; NOT ratified — owner still decides except G3 Q1–Q5/A1–A4/O1 and D19 Q1–Q5)
 
 ### G3
 1. Reconcile margin scale: 0.02 absolute in each metric's own units; 2 pt on ECE; §1↔§6 (E1).
@@ -55,13 +55,14 @@
 - G3 Q3 ratified by owner (2026-12-04): keep K >= 5, per-set results primary, cluster interval supporting. Floor coupled to row budget: K sets require >= K*100 held-out rows (sizing n ≈ 180*(h/2)^2 applied to total). Higher K requires more rows or sets are not evaluable and count against corpus. Per-set points+intervals published beside aggregate; no aggregate-only PASS (all K evaluated, no set point Δ > +0.04, no set worse-than-raw beyond margin). Power remains unmeasurable until Q2 corpus exists; cluster-bootstrap theory UNVERIFIED in DB.
 - G3 Q4 ratified by owner (2026-12-04): capture budget cap in decisions (not minutes). Default per-set cap 450 decisions; whole-run cap 2,200 decisions at K=5 (covers Q2/D5 2:1@h=4 = 2,160; ≈5–8 h pinned-server wall-clock; $0 CPU-only). §7 wording corrected to measured rate 10.8–12.6 s/decision (W9 32m20s/180; corpus-v3 6060.5s/480); W9-TRANSFER ~18 min/arm is estimate, not measurement. Stop unit = set capture; owner runs pinned local CPU server; resume per set with manifest/checksums committed before next set; budget ledger measured per set via `capture.meta.json`. Prereqs: freeze fit:held-out ratio (Q2 D5 gives 2:1) and confirm §2 host pin for serving machine pre-run.
 - G3 Q5 ratified by owner (2026-12-04): placement confirmed (umpire `design/`); prereg date stays 2026-12-02; ratification date 2026-12-04. Ratification record `design/W9-G3-RATIFICATION-20261204.md` committed in umpire (`deb9da1`) with prereg header/§9 Q5 answer appended. Governance gate closed only; no capture/decode/evaluator run/model call/spend authorized; corpus/evaluator remain open execution gates.
-- G3 Q2 plan amendments A1–A4 ratified by owner (2026-12-04) per `reports/RR-G3-CORPUS-RECOMMENDATION-20261204.md`: A1 roster freeze pre-decode (add-only), A2 policy population+limitations block, A3 selection rule written before authoring, A4 manifest author/reviewer/blind/independence/attested_on fields (A4 caveat: visible not verified; D10/D1 ceiling remains). O1/O2 remain open (developer-lane authoring conditions; pre-freeze size-up/cap reset conditions).
+- G3 Q2 plan amendments A1–A4 ratified by owner (2026-12-04) per `reports/RR-G3-CORPUS-RECOMMENDATION-20261204.md`: A1 roster freeze pre-decode (add-only), A2 policy population+limitations block, A3 selection rule written before authoring, A4 manifest author/reviewer/blind/independence/attested_on fields (A4 caveat: visible not verified; D10/D1 ceiling remains).
+- G3 O1 approved as option by owner (2026-12-06): developer-lane authoring allowed only with (1) lane clearance (cross-lane/umpire-owned artefact), (2) evaluation independence (authors/reviewers did not run G3; prereg §3.2.2; non-negotiable, self-favor/selection-bias risk), (3) single-author claim ceiling when applicable (`blind-single-author`; not independent validation; A4 visible-not-verified). Default remains D1 (owner authors; independent reviewer).
 - D19 Q1 ratified by owner (2026-12-04): extend existing per-call `call.meta` with optional omissions field (third option; no new verb; row-local per-call grain; R3 omitted-when-not-reported precedent; law-2 touchpoints required).
 - D19 Q2 ratified by owner (2026-12-04): `notSentPages` container on `call.meta`; new `$defs/omittedPage={page:$pageId,tokens:int>=0}` (nested normative page identity); `call` I>=0 zero-based if added (optional); `scopedView` versioned; D-number separate (not D18); camelCase/omitted-when-unknown/never-null.
 - D19 Q3 ratified by owner (2026-12-04): sum-check tolerance 0 (exact integer equality), same engine + session-pinned `tokenizerId`; cross-estimator must not gate; fail-closed independent of tolerance.
 - D19 Q4 ratified by owner (2026-12-06): `scopedView` carries `version` + `registryId` (sha256 of canonical view-definition JSON, content-addressed/invoke-by-handle gated by `schemaVersion`); derived artifact tied to `traceFile`+`traceDigest` (W17 pattern, replay byte-identical for derivation only); registry proves derivation not honesty/tamper-evidence (checksum ≠ attestation).
 - D19 Q5 ratified by owner (2026-12-06): placement confirmed at `design/CTXVM-D19-OMISSION-WIRE-CARD-20261202.md` (`f1d81ff`, E1–E3 `aeabc3f`); ordering instrument-first → wire spec+5 touchpoints+conformance → adapters → scoped-view/verifier; no capture before instrument lands.
-- G3 O1/O2 remain open.
+- G3 O2 remains open.
 
 ## Recorded (2026-12-04) — Q2 (corpus)
 
@@ -114,8 +115,14 @@
 - **A2 RATIFIED (owner, 2026-12-04):** each set `policy.md` ends with population + limitations block (makes per-set rows interpretable; separates label-set vs domain result).
 - **A3 RATIFIED (owner, 2026-12-04):** set-selection rule written down before authoring and stored with manifest (no selection based on artifact behavior; closes roster-level gap).
 - **A4 RATIFIED WITH CAVEAT (owner, 2026-12-04):** manifest carries per-set `authored_by`, `reviewed_by`, `blind_to_artifact_output`, independence tag, `attested_on`. **Caveat:** provenance fields make independence visible, not verified (no DB attestation/TEE/trust support; self-report tamperable); single-author claim ceiling (D10/D1) remains attached; checksum≠attestation.
-- **O1/O2 remain open (owner decisions):** O1 developer-lane authoring only with lane clearance + evaluation independence (prereg §3.2.2) + single-author claim ceiling when applicable. O2 size-up only pre-freeze, condition written before authoring, Q4 cap re-set; never in-run.
+- **O2 remains open (owner decision):** size-up only pre-freeze, condition written before authoring, Q4 cap re-set; never in-run.
 - **Source:** `reports/RR-G3-CORPUS-RECOMMENDATION-20261204.md` (amendments card).
+
+## Recorded (2026-12-06) — G3 O1 (developer-lane authoring)
+
+- **Approved as option (owner, 2026-12-06):** developer-lane authoring is allowed as an option; default remains D1 (owner authors; independent reviewer).
+- **Conditions (all required):** (1) lane clearance (cross-lane task; umpire owns artefact), (2) evaluation independence — authors/reviewers did not run G3 (prereg §3.2.2; non-negotiable, self-favor/selection-bias risk), (3) single-author claim ceiling when applicable (`blind-single-author`; not independent validation; A4 visible-not-verified).
+- **Note:** gain is qualified review depth (label quality), not a new population/measurement.
 
 ## Recorded (2026-12-04) — D19 Q1 (placement / grain)
 
