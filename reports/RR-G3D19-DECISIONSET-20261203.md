@@ -1,6 +1,6 @@
 # RR-G3D19-DECISIONSET-20261203 — owner direction: G3/D19 errata facts + recommendations
 
-**Status:** recorded decision/direction set (research-lane note). **B items are NOT ratified — owner decides** where marked, except G3 Q1–Q5 and D19 Q1–Q3 below. No spec/schema/codec/validator/vector/adapter/corpus/installed-copy edit, no run, no spend, no push performed by this note.
+**Status:** recorded decision/direction set (research-lane note). **B items are NOT ratified — owner decides** where marked, except G3 Q1–Q5 and D19 Q1–Q4 below. No spec/schema/codec/validator/vector/adapter/corpus/installed-copy edit, no run, no spend, no push performed by this note.
 **Date recorded:** 2026-12-04. **Decision direction date:** 2026-12-03 ("go with these: A/B").
 **Provenance:** user-provided A/B set in-session; errata/cards verified against disk in prior steps. D19 fold committed ctxvm `aeabc3f`; G3 fold reported pushed in umpire by owner. Q2 plan committed ctxvm `e3ff28e`. Q4 budget recommendation recorded/ratified 2026-12-04. Q5 ratification record committed umpire `deb9da1` (2026-12-04).
 
@@ -16,7 +16,7 @@
 ### Shared
 - Both PROPOSED; claim ceiling; no push/spend/live; owner-gated; originals auditable + errata separate/folded as audit records. research/** read-only.
 
-## B. Uncontested recommendations (working direction; NOT ratified — owner still decides except G3 Q1–Q5 and D19 Q1–Q3)
+## B. Uncontested recommendations (working direction; NOT ratified — owner still decides except G3 Q1–Q5 and D19 Q1–Q4)
 
 ### G3
 1. Reconcile margin scale: 0.02 absolute in each metric's own units; 2 pt on ECE; §1↔§6 (E1).
@@ -41,9 +41,10 @@
 3. OMITTED-WHEN-UNKNOWN first-class; audit/replay `before−after==Σ removed ±tol`; checksum≠attestation.
 4. **Q1 RATIFIED (owner, 2026-12-04):** extend existing per-call `call.meta` verb with an optional omissions field (third option; dominates Option 1/2). Per-call grain preserved; fail-closed checks row-local (`missing entry for call with before>budget` = failure; `before-after == Σ removed` within tolerance when known). No new verb; sealed v0.1 verb set unchanged. RFC-0.1 additive field change requiring law-2 touchpoints (Rust model before `ts`, codec `FIELD_ALLOWLIST`, v0.1 schema `additionalProperties:false`, version/check gate/validator negative as applicable, conformance vector); `ts` remains last. One absence level: field omitted = unknown; present = known (empty list = known zero). Explicit omission entry `$def` required (C1). `call` index not required for same-row join (omission lives on `call.meta`) but may be added as explicit additive field if desired (Q2/Q5 scope). Rationale: same row-local grain as new-verb option without new verb/join complexity; matches R3 omitted-when-not-reported precedent.
 5. **Q3 RATIFIED (owner, 2026-12-04):** per-call sum check tolerance **0** (exact integer equality), same engine + session-pinned `tokenizerId` (`session.open` required; counts tagged per session). Any nonzero residual = conformance violation. Cross-estimator comparison must not gate (telemetry at most); no invented cross-tokenizer numeric bound (UNVERIFIED). Fail-closed independent of tolerance: missing entry for a call with before>budget = failure; unknown/removals-without-list = violation; tolerance never converts missing/unknown into pass.
-6. Ordering: hermes instrument → wire → adapter → scoped-view. (Q5 owner)
-7. Separate hermes instrument; then impl card; ts-last + 5 touchpoints + conformance; no `residentTokens` change.
-8. D19 erratum E1/E2/E3; no other change.
+6. **Q4 RATIFIED (owner, 2026-12-06):** `scopedView` export carries `version` (view-definition schema) + `registryId` = sha256 of canonical view-definition JSON (content-addressed, invoke-by-handle, gated by `schemaVersion`). Derived artifact, not dump: pure function of (trace bytes, view definition); export ties to `traceFile` + `traceDigest` (sha256, W17-sidecar pattern) for byte-identical replay of the export (page-table derivation determinism only). Registry identity proves derivation, not honesty/tamper-evidence (checksum ≠ attestation).
+7. Ordering: hermes instrument → wire → adapter → scoped-view. (Q5 owner)
+8. Separate hermes instrument; then impl card; ts-last + 5 touchpoints + conformance; no `residentTokens` change.
+9. D19 erratum E1/E2/E3; no other change.
 
 ## Artifacts / actions taken
 
@@ -58,7 +59,8 @@
 - D19 Q1 ratified by owner (2026-12-04): extend existing per-call `call.meta` with optional omissions field (third option; no new verb; row-local per-call grain; R3 omitted-when-not-reported precedent; law-2 touchpoints required).
 - D19 Q2 ratified by owner (2026-12-04): `notSentPages` container on `call.meta`; new `$defs/omittedPage={page:$pageId,tokens:int>=0}` (nested normative page identity); `call` I>=0 zero-based if added (optional); `scopedView` versioned; D-number separate (not D18); camelCase/omitted-when-unknown/never-null.
 - D19 Q3 ratified by owner (2026-12-04): sum-check tolerance 0 (exact integer equality), same engine + session-pinned `tokenizerId`; cross-estimator must not gate; fail-closed independent of tolerance.
-- D19 Q4–Q5 remain open; G3 O1/O2 remain open.
+- D19 Q4 ratified by owner (2026-12-06): `scopedView` carries `version` + `registryId` (sha256 of canonical view-definition JSON, content-addressed/invoke-by-handle gated by `schemaVersion`); derived artifact tied to `traceFile`+`traceDigest` (W17 pattern, replay byte-identical for derivation only); registry proves derivation not honesty/tamper-evidence (checksum ≠ attestation).
+- D19 Q5 remains open; G3 O1/O2 remain open.
 
 ## Recorded (2026-12-04) — Q2 (corpus)
 
@@ -131,6 +133,12 @@
 - **Ratified (owner, 2026-12-04):** per-call sum check is **exact (tolerance 0), integer equality**, within same engine + session-pinned `tokenizerId` (RFC-0 session tokenizer; counts tagged per session). Any nonzero residual is a conformance violation.
 - **Cross-estimator:** must not gate (telemetry at most); no invented numeric cross-tokenizer bound (DB-unverified; token counts tokenizer-dependent).
 - **Fail-closed:** independent of tolerance — missing entry for a call with before>budget = failure; unknown/removals-without-list = violation; no tolerance converts missing/unknown into pass.
+
+## Recorded (2026-12-06) — D19 Q4 (scoped-view version / registry)
+
+- **Ratified (owner, 2026-12-06):** `scopedView` export carries `version` (view-definition schema) + `registryId` = sha256 of canonical view-definition JSON (content-addressed, invoke-by-handle, gated by `schemaVersion`).
+- **Derived artifact, not dump:** pure function of (trace bytes, view definition); export ties to `traceFile` + `traceDigest` (sha256, W17-sidecar pattern) so replay reproduces export byte-identically (page-table derivation determinism only; no model-output determinism claim).
+- **Non-claims:** registry identity proves derivation, not honesty/tamper-evidence (checksum ≠ attestation).
 
 ## Claim ceiling
 
