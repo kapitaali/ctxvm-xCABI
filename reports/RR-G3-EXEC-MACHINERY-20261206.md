@@ -52,15 +52,21 @@ labels are being authored, which is exactly how the card orders the work. This p
 
 ## 3. Two readings the card admits, stated rather than silently chosen
 
+**Both readings were CONFIRMED by the owner on 2026-12-07** (see
+`reports/RR-G3-READINGS-CONFIRMED-20261207.md` and umpire
+`design/W9-G3-RATIFICATION-20261204.md` §7). They settle an *interpretation*, not a threshold: the
+margin, the set floor, the row budget, the capture cap and the decision rule are unchanged, and
+**capture, decode and spend remain separately owner-authorized**.
+
 1. **Cross-fitting (section 3.3).** The fit part is split into 5 folds; for each fold an isotonic/1 map
    is fitted on the **other four** folds; each held-out row's T_i confidence is the **mean** of the five
    leave-one-fold-out maps applied to it. No held-out row is in the fit part, and no fit-part row is
    scored by a map that saw it. The card's phrase *"out-of-fold prediction set"* is read as this
-   cross-fitted prediction. **This is an interpretation of the frozen text and the owner should confirm
-   it before the corpus is built.**
+   cross-fitted prediction. **Confirmed by the owner, 2026-12-07.**
 2. **Exclusions (section 4.2).** *attempted* = the corpus rows; *decoded* = the corpus ids present in the
    capture; *excluded* = the difference; raw rows with no corpus id are reported separately as
    `unexpected_rows`. A set above 2 % excluded is **not evaluated**, so it cannot enter the aggregate.
+   **Confirmed by the owner, 2026-12-07.**
 
 ## 4. The corpus builder: the mechanical 80 %, and its boundary
 
