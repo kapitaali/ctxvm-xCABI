@@ -1,6 +1,6 @@
 # RR-G3D19-DECISIONSET-20261203 — owner direction: G3/D19 errata facts + recommendations
 
-**Status:** recorded decision/direction set (research-lane note). **B items are NOT ratified — owner decides** where marked, except G3 Q1–Q5/A1–A4/O1 and D19 Q1–Q5 below. No spec/schema/codec/validator/vector/adapter/corpus/installed-copy edit, no run, no spend, no push performed by this note.
+**Status:** recorded decision/direction set (research-lane note). **B items are NOT ratified — owner decides** where marked, except G3 Q1–Q5, A1–A4, O1–O2 and D19 Q1–Q5 below. No spec/schema/codec/validator/vector/adapter/corpus/installed-copy edit, no run, no spend, no push performed by this note.
 **Date recorded:** 2026-12-04. **Decision direction date:** 2026-12-03 ("go with these: A/B").
 **Provenance:** user-provided A/B set in-session; errata/cards verified against disk in prior steps. D19 fold committed ctxvm `aeabc3f`; G3 fold reported pushed in umpire by owner. Q2 plan committed ctxvm `e3ff28e`. Q4 budget recommendation recorded/ratified 2026-12-04. Q5 ratification record committed umpire `deb9da1` (2026-12-04).
 
@@ -16,7 +16,7 @@
 ### Shared
 - Both PROPOSED; claim ceiling; no push/spend/live; owner-gated; originals auditable + errata separate/folded as audit records. research/** read-only.
 
-## B. Uncontested recommendations (working direction; NOT ratified — owner still decides except G3 Q1–Q5/A1–A4/O1 and D19 Q1–Q5)
+## B. Uncontested recommendations (working direction; NOT ratified — owner still decides except G3 Q1–Q5, A1–A4, O1–O2 and D19 Q1–Q5)
 
 ### G3
 1. Reconcile margin scale: 0.02 absolute in each metric's own units; 2 pt on ECE; §1↔§6 (E1).
@@ -62,7 +62,7 @@
 - D19 Q3 ratified by owner (2026-12-04): sum-check tolerance 0 (exact integer equality), same engine + session-pinned `tokenizerId`; cross-estimator must not gate; fail-closed independent of tolerance.
 - D19 Q4 ratified by owner (2026-12-06): `scopedView` carries `version` + `registryId` (sha256 of canonical view-definition JSON, content-addressed/invoke-by-handle gated by `schemaVersion`); derived artifact tied to `traceFile`+`traceDigest` (W17 pattern, replay byte-identical for derivation only); registry proves derivation not honesty/tamper-evidence (checksum ≠ attestation).
 - D19 Q5 ratified by owner (2026-12-06): placement confirmed at `design/CTXVM-D19-OMISSION-WIRE-CARD-20261202.md` (`f1d81ff`, E1–E3 `aeabc3f`); ordering instrument-first → wire spec+5 touchpoints+conformance → adapters → scoped-view/verifier; no capture before instrument lands.
-- G3 O2 remains open.
+- G3 O2 approved as option by owner (2026-12-07): size-up allowed only as pre-declared, pre-freeze contingency (never in-run). Conditions (all required): (1) pre-freeze only, (2) objective condition written before authoring and frozen in manifest with actual per-set size (imbalance/scope threshold → bounded size-up), (3) Q4 cap re-set before capture starts (post-start cap change = deviation, prereg §7). Default remains D5 fixed 432 rows/set (2,160 total) within Q4 2,200/run.
 
 ## Recorded (2026-12-04) — Q2 (corpus)
 
@@ -115,7 +115,6 @@
 - **A2 RATIFIED (owner, 2026-12-04):** each set `policy.md` ends with population + limitations block (makes per-set rows interpretable; separates label-set vs domain result).
 - **A3 RATIFIED (owner, 2026-12-04):** set-selection rule written down before authoring and stored with manifest (no selection based on artifact behavior; closes roster-level gap).
 - **A4 RATIFIED WITH CAVEAT (owner, 2026-12-04):** manifest carries per-set `authored_by`, `reviewed_by`, `blind_to_artifact_output`, independence tag, `attested_on`. **Caveat:** provenance fields make independence visible, not verified (no DB attestation/TEE/trust support; self-report tamperable); single-author claim ceiling (D10/D1) remains attached; checksum≠attestation.
-- **O2 remains open (owner decision):** size-up only pre-freeze, condition written before authoring, Q4 cap re-set; never in-run.
 - **Source:** `reports/RR-G3-CORPUS-RECOMMENDATION-20261204.md` (amendments card).
 
 ## Recorded (2026-12-06) — G3 O1 (developer-lane authoring)
@@ -123,6 +122,12 @@
 - **Approved as option (owner, 2026-12-06):** developer-lane authoring is allowed as an option; default remains D1 (owner authors; independent reviewer).
 - **Conditions (all required):** (1) lane clearance (cross-lane task; umpire owns artefact), (2) evaluation independence — authors/reviewers did not run G3 (prereg §3.2.2; non-negotiable, self-favor/selection-bias risk), (3) single-author claim ceiling when applicable (`blind-single-author`; not independent validation; A4 visible-not-verified).
 - **Note:** gain is qualified review depth (label quality), not a new population/measurement.
+
+## Recorded (2026-12-07) — G3 O2 (size-up)
+
+- **Approved as option (owner, 2026-12-07):** size-up allowed only as a pre-declared, pre-freeze contingency; never in-run. Default remains D5 fixed 432 rows/set (2,160 total) within Q4 2,200/run.
+- **Conditions (all required):** (1) pre-freeze only, (2) objective condition written before authoring and frozen in manifest with actual per-set size (e.g. imbalance/scope threshold → bounded size-up; imbalance/scope still recorded in A2 limitations and reported per vocabulary without becoming a new selection axis per A3), (3) Q4 cap re-set before capture starts (post-start cap change = deviation, prereg §7).
+- **Note:** in-run sizing is an unfrozen power knob (same hazard class as moving margin post-data). Formal power/imbalance methodology UNVERIFIED in DB; decision rests on repo laws.
 
 ## Recorded (2026-12-04) — D19 Q1 (placement / grain)
 
