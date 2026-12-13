@@ -159,6 +159,12 @@
 - **Ordering:** hermes instrument first (uncensored per-call before/after + removed identities; record shape specified) → wire spec + 5 touchpoints + conformance vector → adapter emitters → scoped-view export/verifier. No capture before instrument lands.
 - **Routing note:** route hermes instrument card in parallel with implementation planning; spec may draft in parallel only if it consumes instrument record shape.
 
+## Recorded (2026-12-13) — G4 preregistration (vocabulary-robust calibration transfer)
+
+- **Ratified design (owner, 2026-12-13):** full preregistration card drafted and committed in umpire as `design/W9-G4-PREREG.md` (`e77fda2`). G3 stays frozen; G4 answers whether a vocabulary-robust map transfers equivalently where the support-fit artifact failed (G3 verdict FAIL, `reports/RR-W9G3-20261211.md` in umpire `a52a01c`).
+- **Arms:** F raw · A support-fit reference (descriptive) · **D diverse-fit pooled isotonic (PRIMARY candidate, headline)** · S support-fit shrunk toward identity, λ pinned on a disjoint validation domain (secondary only, never headline) · T_i within-set cross-fitted ceiling. Rule unchanged from ratified G3 (equivalence bound, 0.02/metric, +0.04 guard, per-set primary, INCONCLUSIVE ≠ PASS).
+- **Roster/gates:** new K=8 test roster, vocabularies disjoint from support + fit + validation corpora; near-domain stratum by frozen formula (descriptive only, never pooled claim); diverse-fit ≥4 domains + 1 validation domain, all disjoint; evaluator/builder generalization pinned before first decode (§3.4–§3.5 gates); capture budget caps set at a separate owner capture authorization (§7 gate). No capture/decode/spend authorized by the prereg itself.
+
 ## Claim ceiling
 
 No cost, cost-saving, paging-quality, model-quality, safety, availability, redaction, or determinism claim. Page-table derivation determinism only where stated elsewhere; model output determinism never. `never_observed` remains right-censored. External/research claims are as tiered in source cards/errata.
