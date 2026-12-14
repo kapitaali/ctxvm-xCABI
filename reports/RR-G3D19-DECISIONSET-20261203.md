@@ -165,6 +165,12 @@
 - **Arms:** F raw · A support-fit reference (descriptive) · **D diverse-fit pooled isotonic (PRIMARY candidate, headline)** · S support-fit shrunk toward identity, λ pinned on a disjoint validation domain (secondary only, never headline) · T_i within-set cross-fitted ceiling. Rule unchanged from ratified G3 (equivalence bound, 0.02/metric, +0.04 guard, per-set primary, INCONCLUSIVE ≠ PASS).
 - **Roster/gates:** new K=8 test roster, vocabularies disjoint from support + fit + validation corpora; near-domain stratum by frozen formula (descriptive only, never pooled claim); diverse-fit ≥4 domains + 1 validation domain, all disjoint; evaluator/builder generalization pinned before first decode (§3.4–§3.5 gates); capture budget caps set at a separate owner capture authorization (§7 gate). No capture/decode/spend authorized by the prereg itself.
 
+## Recorded (2026-12-14) — G5 preregistration (screened shrunk-map transfer)
+
+- **Ratified design (owner, 2026-12-14):** full preregistration committed in umpire as `design/W9-G5-PREREG.md` (`3c0ce8c`), following G3 FAIL (`a52a01c` result chain) and G4 FAIL (`bb01ff9`). G3/G4 stay frozen.
+- **Design:** headline candidate **S** (support-fit shrunk toward identity, λ pinned on a non-saturated validation domain; λ=0 ⇒ raw-transfer claim wording mandatory), D secondary, A descriptive, F raw, T_i ceiling. Pre-freeze pilot degeneracy screen on separate pilot rows (F-only stats; test acc [0.55,0.98] + raw Brier [0.02,0.30]; fit (0.80,0.98); validation (0.70,0.98)); screened-regime claim scope mandatory. Rule unchanged (equivalence bound, 0.02/metric, +0.04 guard, per-set primary, INCONCLUSIVE ≠ PASS).
+- **Gates remaining:** g5 evaluator/screen tooling pinned (§3.5), pilot screening fills roster, corpora freeze, separate capture authorization with caps (pilots count). No capture/decode/spend authorized by the prereg itself.
+
 ## Claim ceiling
 
 No cost, cost-saving, paging-quality, model-quality, safety, availability, redaction, or determinism claim. Page-table derivation determinism only where stated elsewhere; model output determinism never. `never_observed` remains right-censored. External/research claims are as tiered in source cards/errata.
