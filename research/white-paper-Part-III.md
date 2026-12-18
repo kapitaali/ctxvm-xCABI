@@ -1,6 +1,6 @@
 # Part III — What a context trace offers a self-improvement loop
 
-**Author:** Kapitaali · **Version:** 1.1, 18 November 2026 · **Status:** draft for review
+**Author:** Kapitaali · **Version:** 1.2, 17 December 2026 · **Status:** draft for review
 **Part I:** *Virtual memory for LLM agent context: the xCABI standard and the ctxvm engine.*
 **Part II:** *What a context trace can and cannot show about AI safety.*
 
@@ -80,6 +80,13 @@ here. Deduplication by OpenAlex work id gave 1,495 works. PDF download succeeded
 went to `lookup.txt` (433 lines including two header comments).
 Text extraction with `pdftotext -layout` and a one-page reference per work produced a SQLite table
 of 1,061 rows (`name | date | title | url | reference`). Three PDFs failed extraction.
+
+**Post-cut corpus update (17 December 2026).** After the data cut above, the same SQLite table was
+extended, from the same OpenAlex source, with the papers of Yann LeCun: 183 works dated
+2021–2026, PDFs and one-page references obtained for 169 of them (14 had no obtainable PDF). The
+table now holds 1,230 rows and 165 distinct `name` values (164 before). The build, counts and
+selection above refer to the 1,061-row table and are unchanged; the augmentation is recorded in
+`RR-LECUN-AUGMENT-20261217.md`.
 
 A SQL lab-name search with a word-boundary filter returned 159 papers
 (`ai-lab-paper-summaries.txt`). **Selection protocol for this paper:** from those 159, the author
@@ -516,7 +523,7 @@ Links are the arXiv PDF URLs verified on 18 November 2026. Level follows Part II
 | Item | Value |
 |---|---|
 | Title | What a context trace offers a self-improvement loop (Part III) |
-| Version | 1.1, 18 November 2026; 1.0 had two wrong author attributions and one wrong date |
+| Version | 1.2, 17 December 2026; 1.0 had two wrong author attributions and one wrong date (fixed in 1.1); 1.2 adds the post-cut corpus note (1,230-row table) |
 | Method | Purposive sample of 12 sources from a 159-paper lab filter; all authors/dates re-checked on arXiv |
 | Experiments run | None; all designs are preregistration candidates |
 | Style | ASD-STE100-inspired: short sentences, active voice, defined terms |
